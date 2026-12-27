@@ -1,0 +1,12 @@
+services:
+  smartlibrary:
+    build: .
+    container_name: smartlibrary
+    ports:
+      - "8000:8000"
+    environment:
+      - SMARTLIBRARY_DATA_DIR=/app/data
+      - SMARTLIBRARY_COOKIE_SECURE=0
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
