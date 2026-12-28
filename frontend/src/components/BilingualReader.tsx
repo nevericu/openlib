@@ -1,32 +1,58 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  AlignLeft,
   ArrowLeft,
+  BookOpen,
+  Check,
   ChevronLeft,
   ChevronRight,
   Columns2,
   Download,
   Edit3,
   ExternalLink,
+  Eye,
   FileText,
   Highlighter,
   Languages,
+  Link2,
+  List,
   MessageSquare,
+  MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pilcrow,
   RefreshCw,
   RotateCcw,
   Rows3,
   Send,
   Sparkles,
+  SplitSquareVertical,
   Square,
   Star,
   Trash2,
+  Unlink2,
   X,
 } from 'lucide-react';
 import { api, consumeSSE } from '../api/client';
+import {
+  CONTENT_WIDTH_MAP,
+  FONT_SIZE_MAP,
+  LINE_HEIGHT_MAP,
+  type BilingualLayoutKey,
+  type ContentWidthKey,
+  type FontFamilyKey,
+  type FontSizeKey,
+  type LineHeightKey,
+  type ReaderModeKey,
+  type ThemeMode,
+  usePreferences,
+} from '../hooks/usePreferences';
 import type { Annotation, BlockItem, Citation, EntryDetailResponse, RagMessage, Tag, User } from '../types';
+import { alignBilingualBlock, type AlignedPair } from '../utils/bilingualAlign';
 import { renderLatexToHtml, renderMarkdownRich } from '../utils/render';
 
-type ViewMode = 'side-by-side' | 'interleaved' | 'original' | 'translated';
+type DrawerTab = 'none' | 'toc' | 'annotations' | 'summary' | 'rag';
 
 interface Props {
   entryId: string;
@@ -53,18 +79,69 @@ export const BilingualReader: React.FC<Props> = ({
   entryId,
   focusBlockId,
   user,
-  allTags,
   onBackToSource,
   onOpenEntry,
   onOpenSettings,
 }) => {
+  const { prefs, updatePrefs } = usePreferences();
+
   const [data, setData] = useState<EntryDetailResponse | null>(null);
   const [blocks, setBlocks] = useState<BlockItem[]>([]);
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
   const [loading, setLoading] = useState(true);
-  const [viewMode, setViewMode] = useState<ViewMode>('side-by-side');
-  const [hoveredBlockId, setHoveredBlockId] = useState<string | null>(null);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
+  const [activeBlockId, setActiveBlockId] = useState<string | null>(null);
+  const [activeSentenceKey, setActiveSentenceKey] = useState<string | null>(null);
+  const [peekedBlocks, setPeekedBlocks] = useState<Record<string, boolean>>({});
   const [pulsedBlockId, setPulsedBlockId] = useState<string | null>(null);
+
+  // Mobile vertical split-screen state & sync refs
+  const splitTopRef = useRef<HTMLDivElement | null>(null);
+  const splitBottomRef = useRef<HTMLDivElement | null>(null);
+  const splitDriverRef = useRef<'top' | 'bottom' | null>(null);
+  const splitDriverTimerRef = useRef<number | null>(null);
+  const splitProgTargetRef = useRef<{ pane: 'top' | 'bottom'; top: number; ts: number } | null>(null);
+  const lastSyncedUnitRef = useRef<string | null>(null);
+  const [syncedUnitId, setSyncedUnitId] = useState<string | null>(null);
+  const [splitSyncLocked, setSplitSyncLocked] = useState(true);
+  const [splitRatio, setSplitRatio] = useState<'50' | '40' | '60'>('50');
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChange = (e: MediaQueryListEvent) => setIsMobileViewport(e.matches);
+    setIsMobileViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const readerMode: ReaderModeKey = prefs.readerMode;
+  const isBilingual = readerMode === 'sentence' || readerMode === 'paragraph';
+  const activeLayout: BilingualLayoutKey = isMobileViewport ? prefs.mobileLayout : prefs.desktopLayout;
+
+  const setReaderMode = (mode: ReaderModeKey) => updatePrefs({ readerMode: mode });
+  const setBilingualLayout = (layout: BilingualLayoutKey) => {
+    if (isMobileViewport) {
+      updatePrefs({ mobileLayout: layout });
+    } else {
+      updatePrefs({ desktopLayout: layout === 'split-vertical' ? 'side-by-side' : layout });
+    }
+  };
+  const cycleMobileLayout = () => {
+    const order: BilingualLayoutKey[] = ['interleaved', 'side-by-side', 'split-vertical'];
+    const next = order[(order.indexOf(prefs.mobileLayout) + 1) % order.length];
+    updatePrefs({ mobileLayout: next });
+  };
+
+  // Reading scroll progress
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const [scrollProgress, setScrollProgress] = useState(0);
+
+  // Popovers
+  const [showAppearance, setShowAppearance] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
 
   // Translation streaming state
   const [translating, setTranslating] = useState(false);
@@ -78,7 +155,7 @@ export const BilingualReader: React.FC<Props> = ({
   const [editText, setEditText] = useState('');
 
   // Right drawer
-  const [drawerTab, setDrawerTab] = useState<'none' | 'annotations' | 'summary' | 'rag'>('none');
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>('none');
   const [summaryMd, setSummaryMd] = useState<string | null>(null);
   const [summaryLoading, setSummaryLoading] = useState(false);
 
@@ -87,6 +164,7 @@ export const BilingualReader: React.FC<Props> = ({
   const [ragMessages, setRagMessages] = useState<RagMessage[]>([]);
   const [ragQuestion, setRagQuestion] = useState('');
   const [ragStreaming, setRagStreaming] = useState(false);
+  const ragEndRef = useRef<HTMLDivElement | null>(null);
 
   // PDF preview
   const [showPdf, setShowPdf] = useState(false);
@@ -100,15 +178,206 @@ export const BilingualReader: React.FC<Props> = ({
   const [isBookmarked, setIsBookmarked] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
+  const headings = useMemo(
+    () => blocks.filter((b) => b.block_type === 'heading' && b.raw_text.trim().length > 0),
+    [blocks]
+  );
+
+  const translationStats = useMemo(() => {
+    const translatable = blocks.filter((b) => b.needs_translation);
+    const translated = translatable.filter((b) => Boolean(b.effective_translation) && !b.is_stale_translation);
+    return { total: translatable.length, done: translated.length };
+  }, [blocks]);
+
+  // Precompute smart sentence-level / list-item alignments for long bilingual paragraphs
+  const alignedBlocksMap = useMemo(() => {
+    const map = new Map<string, AlignedPair[]>();
+    if (readerMode !== 'sentence') return map;
+    for (const b of blocks) {
+      if (!b.needs_translation || !b.effective_translation || b.id === streamingBlockId) continue;
+      const pairs = alignBilingualBlock(b.raw_text, b.effective_translation, b.block_type);
+      if (pairs && pairs.length > 1) {
+        map.set(b.id, pairs);
+      }
+    }
+    return map;
+  }, [blocks, streamingBlockId, readerMode]);
+
+  const getRelativeTop = (el: HTMLElement, container: HTMLElement): number => {
+    const elRect = el.getBoundingClientRect();
+    const cRect = container.getBoundingClientRect();
+    return elRect.top - cRect.top + container.scrollTop;
+  };
+
+  const markSplitDriver = (pane: 'top' | 'bottom') => {
+    splitDriverRef.current = pane;
+    if (splitDriverTimerRef.current) window.clearTimeout(splitDriverTimerRef.current);
+    splitDriverTimerRef.current = window.setTimeout(() => {
+      splitDriverRef.current = null;
+    }, 600);
+  };
+
   const scrollToBlock = (bid: string) => {
     setTimeout(() => {
+      if (isBilingual && activeLayout === 'split-vertical') {
+        const topPane = splitTopRef.current;
+        const botPane = splitBottomRef.current;
+        const topEl = topPane?.querySelector<HTMLElement>(`[data-split-block="${bid}"]`);
+        const botEl = botPane?.querySelector<HTMLElement>(`[data-split-block="${bid}"]`);
+        if (topPane && topEl) {
+          const t = Math.max(0, getRelativeTop(topEl, topPane) - 16);
+          splitProgTargetRef.current = { pane: 'top', top: t, ts: performance.now() };
+          topPane.scrollTo({ top: t, behavior: 'smooth' });
+        }
+        if (botPane && botEl) {
+          const t = Math.max(0, getRelativeTop(botEl, botPane) - 16);
+          splitProgTargetRef.current = { pane: 'bottom', top: t, ts: performance.now() };
+          botPane.scrollTo({ top: t, behavior: 'smooth' });
+        }
+        setActiveBlockId(bid);
+        setPulsedBlockId(bid);
+        setTimeout(() => setPulsedBlockId(null), 2000);
+        return;
+      }
       const el = document.getElementById(`block-${bid}`);
       if (el) {
         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
         setPulsedBlockId(bid);
         setTimeout(() => setPulsedBlockId(null), 2000);
       }
-    }, 120);
+    }, 100);
+  };
+
+  const handleSplitScroll = (from: 'top' | 'bottom') => {
+    const src = from === 'top' ? splitTopRef.current : splitBottomRef.current;
+    const dst = from === 'top' ? splitBottomRef.current : splitTopRef.current;
+    if (!src) return;
+
+    // Ignore echo scroll events triggered by our own programmatic scrollTop assignment
+    const prog = splitProgTargetRef.current;
+    if (prog && prog.pane === from && performance.now() - prog.ts < 220 && Math.abs(src.scrollTop - prog.top) <= 4) {
+      return;
+    }
+
+    // If the user is actively driving the opposite pane, never fight back
+    if (splitDriverRef.current && splitDriverRef.current !== from) {
+      return;
+    }
+
+    // Keep extending driver lock during long touch momentum deceleration
+    markSplitDriver(from);
+
+    const max = src.scrollHeight - src.clientHeight;
+    if (max > 0) {
+      setScrollProgress(Math.min(100, Math.max(0, (src.scrollTop / max) * 100)));
+    }
+
+    if (!splitSyncLocked || !dst) return;
+    const opposite: 'top' | 'bottom' = from === 'top' ? 'bottom' : 'top';
+    const anchorOffset = 20;
+
+    // At the very top of the pane, snap opposite pane to top
+    if (src.scrollTop <= 2) {
+      splitProgTargetRef.current = { pane: opposite, top: 0, ts: performance.now() };
+      dst.scrollTop = 0;
+      if (lastSyncedUnitRef.current !== null) {
+        lastSyncedUnitRef.current = null;
+        setSyncedUnitId(null);
+      }
+      return;
+    }
+
+    const items = src.querySelectorAll<HTMLElement>('[data-split-unit]');
+    if (items.length === 0) return;
+
+    const anchorY = src.scrollTop + anchorOffset;
+    let matchedId: string | null = null;
+    let frac = 0;
+
+    for (let i = 0; i < items.length; i++) {
+      const el = items[i];
+      const top = getRelativeTop(el, src);
+      const height = Math.max(1, el.offsetHeight);
+
+      if (anchorY < top) {
+        if (i === 0) {
+          // Scrolling through header before first unit: interpolate smoothly from 0 to dst first unit
+          const firstId = el.getAttribute('data-split-unit');
+          if (!firstId) return;
+          const dstFirst = dst.querySelector<HTMLElement>(`[data-split-unit="${firstId}"]`);
+          if (!dstFirst) return;
+          const srcRange = Math.max(1, top - anchorOffset);
+          const dstRange = Math.max(0, getRelativeTop(dstFirst, dst) - anchorOffset);
+          const ratio = Math.min(1, Math.max(0, src.scrollTop / srcRange));
+          const nextTop = ratio * dstRange;
+          splitProgTargetRef.current = { pane: opposite, top: nextTop, ts: performance.now() };
+          dst.scrollTop = nextTop;
+          return;
+        }
+        // In small inter-unit gap between item i-1 and item i: anchor cleanly to item i at frac=0
+        matchedId = el.getAttribute('data-split-unit');
+        frac = 0;
+        break;
+      }
+
+      if (top + height >= anchorY) {
+        matchedId = el.getAttribute('data-split-unit');
+        frac = Math.min(1, Math.max(0, (anchorY - top) / height));
+        break;
+      }
+    }
+
+    if (!matchedId) {
+      const last = items[items.length - 1];
+      matchedId = last.getAttribute('data-split-unit');
+      frac = 1;
+    }
+    if (!matchedId) return;
+
+    const targetEl = dst.querySelector<HTMLElement>(`[data-split-unit="${matchedId}"]`);
+    if (!targetEl) return;
+
+    const targetTop = getRelativeTop(targetEl, dst);
+    const targetHeight = Math.max(1, targetEl.offsetHeight);
+    const nextTop = Math.max(0, targetTop + frac * targetHeight - anchorOffset);
+
+    splitProgTargetRef.current = { pane: opposite, top: nextTop, ts: performance.now() };
+    dst.scrollTop = nextTop;
+
+    if (lastSyncedUnitRef.current !== matchedId) {
+      lastSyncedUnitRef.current = matchedId;
+      setSyncedUnitId(matchedId);
+    }
+  };
+
+  const handleSplitUnitTap = (block: BlockItem, tappedPane: 'top' | 'bottom', unitId: string) => {
+    markSplitDriver(tappedPane);
+    setActiveBlockId(block.id);
+    setActiveSentenceKey(unitId.includes(':') ? unitId : null);
+    lastSyncedUnitRef.current = unitId;
+    setSyncedUnitId(unitId);
+    updateProgress(block.id, block.block_index);
+
+    const dst = tappedPane === 'top' ? splitBottomRef.current : splitTopRef.current;
+    if (!dst) return;
+    const opposite: 'top' | 'bottom' = tappedPane === 'top' ? 'bottom' : 'top';
+    const targetEl = dst.querySelector<HTMLElement>(`[data-split-unit="${unitId}"]`);
+    if (!targetEl) return;
+
+    const nextTop = Math.max(0, getRelativeTop(targetEl, dst) - 20);
+    splitProgTargetRef.current = { pane: opposite, top: nextTop, ts: performance.now() };
+    dst.scrollTo({ top: nextTop, behavior: 'smooth' });
+  };
+
+  const handleScroll = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const max = el.scrollHeight - el.clientHeight;
+    if (max <= 0) {
+      setScrollProgress(0);
+      return;
+    }
+    setScrollProgress(Math.min(100, Math.max(0, (el.scrollTop / max) * 100)));
   };
 
   const startStreamingTranslation = (targetEntryId: string, force = false) => {
@@ -184,6 +453,10 @@ export const BilingualReader: React.FC<Props> = ({
     setRagSessionId(null);
     setRagMessages([]);
     setShowPdf(false);
+    setScrollProgress(0);
+    setActiveBlockId(null);
+    setActiveSentenceKey(null);
+    setPeekedBlocks({});
     try {
       const res = await api.get<EntryDetailResponse>(`/api/entries/${entryId}?auto_sync=${autoSync}`);
       setData(res);
@@ -199,7 +472,6 @@ export const BilingualReader: React.FC<Props> = ({
         scrollToBlock(res.progress.last_block_id);
       }
 
-      // Auto-trigger on-demand streaming translation if any translatable block lacks fresh cache
       const needsAuto = res.blocks.some(
         (b) => b.needs_translation && (!b.effective_translation || b.is_stale_translation)
       );
@@ -224,8 +496,15 @@ export const BilingualReader: React.FC<Props> = ({
     }
   }, [focusBlockId]);
 
+  useEffect(() => {
+    if (drawerTab === 'rag' && ragMessages.length > 0) {
+      ragEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [ragMessages, drawerTab]);
+
   const handleForceRefresh = async () => {
     setRefreshing(true);
+    setShowMoreMenu(false);
     try {
       await api.post(`/api/entries/${entryId}/refresh`);
       await loadEntry(false);
@@ -310,11 +589,9 @@ export const BilingualReader: React.FC<Props> = ({
     );
   };
 
-  const handleMouseUpOnContent = (e: React.MouseEvent, block: BlockItem, side: 'original' | 'translated') => {
+  const handleSelectionCapture = (block: BlockItem, side: 'original' | 'translated') => {
     const sel = window.getSelection();
-    if (!sel || sel.isCollapsed) {
-      return;
-    }
+    if (!sel || sel.isCollapsed) return;
     const quote = sel.toString().trim();
     if (quote.length < 2) return;
     const range = sel.getRangeAt(0);
@@ -326,6 +603,14 @@ export const BilingualReader: React.FC<Props> = ({
     const prefix = idx >= 0 ? fullText.slice(Math.max(0, idx - 32), idx) : '';
     const suffix = idx >= 0 ? fullText.slice(endOffset, endOffset + 32) : '';
 
+    const popoverW = 304;
+    const popoverH = 210;
+    const top =
+      rect.top > popoverH + 24
+        ? rect.top - popoverH - 12
+        : Math.min(window.innerHeight - popoverH - 16, rect.bottom + 12);
+    const left = Math.min(window.innerWidth - popoverW - 12, Math.max(12, rect.left));
+
     setPendingHl({
       blockId: block.id,
       side,
@@ -334,7 +619,7 @@ export const BilingualReader: React.FC<Props> = ({
       suffix,
       startOffset,
       endOffset,
-      rect: { top: Math.max(64, rect.top - 52), left: Math.min(window.innerWidth - 320, Math.max(16, rect.left)) },
+      rect: { top, left },
     });
     setHlNote('');
   };
@@ -391,9 +676,21 @@ export const BilingualReader: React.FC<Props> = ({
     }
     const q = ragQuestion.trim();
     setRagQuestion('');
-    const tempUserMsg: RagMessage = { id: `u-${Date.now()}`, role: 'user', content_md: q, citations: [], created_at: new Date().toISOString() };
+    const tempUserMsg: RagMessage = {
+      id: `u-${Date.now()}`,
+      role: 'user',
+      content_md: q,
+      citations: [],
+      created_at: new Date().toISOString(),
+    };
     const tempAsstId = `a-${Date.now()}`;
-    const tempAsstMsg: RagMessage = { id: tempAsstId, role: 'assistant', content_md: '', citations: [], created_at: new Date().toISOString() };
+    const tempAsstMsg: RagMessage = {
+      id: tempAsstId,
+      role: 'assistant',
+      content_md: '',
+      citations: [],
+      created_at: new Date().toISOString(),
+    };
     setRagMessages((prev) => [...prev, tempUserMsg, tempAsstMsg]);
     setRagStreaming(true);
 
@@ -444,24 +741,37 @@ export const BilingualReader: React.FC<Props> = ({
     }
   };
 
+  const fontClass = prefs.fontFamily === 'serif' ? 'font-serif-read' : 'font-sans-read';
+  const proseStyle = {
+    '--reader-font-size': FONT_SIZE_MAP[prefs.fontSize].px,
+    '--reader-line-height': LINE_HEIGHT_MAP[prefs.lineHeight].value,
+  } as React.CSSProperties;
+
   const renderBlockBody = (block: BlockItem, side: 'original' | 'translated') => {
     const text = side === 'original' ? block.raw_text : block.effective_translation || '';
     const blockAnns = annotations.filter((a) => a.block_id === block.id && a.side === side && !a.is_orphaned);
 
     if (block.block_type === 'hr') {
-      return <hr className="border-[#e6dfd3] my-2" />;
+      return <hr className="border-[var(--border-default)] my-4" />;
     }
     if (block.block_type === 'code') {
       return (
-        <pre className="bg-[#1e1e24] text-[#ebe9e1] text-xs p-3.5 rounded-lg overflow-x-auto font-mono leading-relaxed">
-          <code>{block.raw_text}</code>
-        </pre>
+        <div className="rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-[var(--code-bg)] my-1">
+          {block.meta?.lang && (
+            <div className="px-3.5 py-1.5 text-[11px] font-mono text-zinc-400 border-b border-white/10 uppercase tracking-wider">
+              {block.meta.lang}
+            </div>
+          )}
+          <pre className="text-[var(--code-ink)] text-[13px] p-4 overflow-x-auto font-mono leading-relaxed">
+            <code>{block.raw_text}</code>
+          </pre>
+        </div>
       );
     }
     if (block.block_type === 'math') {
       return (
         <div
-          className="py-2 overflow-x-auto text-center"
+          className="py-3 px-2 overflow-x-auto text-center rounded-xl bg-[var(--bg-subtle)]/50"
           dangerouslySetInnerHTML={{ __html: renderLatexToHtml(block.raw_text, true) }}
         />
       );
@@ -469,20 +779,36 @@ export const BilingualReader: React.FC<Props> = ({
     if (block.block_type === 'image') {
       const imgSrc = block.blob_sha256 ? `/api/blobs/${block.blob_sha256}` : block.meta?.src;
       return (
-        <figure className="my-1">
-          {imgSrc && <img src={imgSrc} alt={block.meta?.alt || block.raw_text} className="max-w-full rounded-lg border border-[#e6dfd3]" />}
-          {block.meta?.alt && <figcaption className="text-xs text-[#7c7469] mt-1">{block.meta.alt}</figcaption>}
+        <figure className="my-2">
+          {imgSrc && (
+            <img
+              src={imgSrc}
+              alt={block.meta?.alt || block.raw_text}
+              className="max-w-full mx-auto rounded-xl border border-[var(--border-subtle)] shadow-xs"
+              loading="lazy"
+            />
+          )}
+          {block.meta?.alt && (
+            <figcaption className="text-xs text-[var(--ink-muted)] mt-2 text-center">{block.meta.alt}</figcaption>
+          )}
         </figure>
       );
     }
 
     if (side === 'translated' && !text) {
       if (!block.needs_translation) {
-        return <div className="text-xs text-[#a39b8f] italic select-none">（现代汉语 / 无需翻译）</div>;
+        return <div className="text-xs text-[var(--ink-faint)] italic select-none py-0.5">现代汉语 · 无需翻译</div>;
       }
       return (
-        <div className="text-xs text-[#8a8275] italic flex items-center gap-1.5">
-          {streamingBlockId === block.id ? '正在流式翻译...' : '等待翻译...'}
+        <div className="text-xs text-[var(--ink-muted)] italic flex items-center gap-2 py-1">
+          {streamingBlockId === block.id ? (
+            <>
+              <span className="inline-block w-2 h-2 rounded-full bg-[var(--accent)] animate-pulse" />
+              <span>正在流式翻译...</span>
+            </>
+          ) : (
+            <span>等待翻译...</span>
+          )}
         </div>
       );
     }
@@ -491,100 +817,557 @@ export const BilingualReader: React.FC<Props> = ({
     const headingCls =
       block.block_type === 'heading'
         ? block.level <= 1
-          ? 'text-2xl font-bold text-[#1f1d1a] mt-2'
+          ? 'text-[1.48em] font-bold text-[var(--ink-primary)] tracking-tight leading-[1.35] pt-3'
           : block.level === 2
-          ? 'text-lg font-semibold text-[#1f1d1a] mt-1'
-          : 'text-base font-semibold text-[#2d2924]'
+          ? 'text-[1.24em] font-semibold text-[var(--ink-primary)] tracking-tight leading-[1.4] pt-2'
+          : 'text-[1.06em] font-semibold text-[var(--ink-primary)] leading-[1.45] pt-1'
         : block.block_type === 'blockquote'
-        ? 'border-l-3 border-[#c9bfa9] pl-3.5 text-[#4f4940] italic'
-        : 'text-[15.5px] text-[#26231f]';
+        ? 'border-l-[3px] border-[var(--border-strong)] pl-4 py-1 text-[var(--ink-secondary)] italic bg-[var(--bg-subtle)]/45 rounded-r-xl'
+        : '';
 
     return (
       <div
-        onMouseUp={(e) => handleMouseUpOnContent(e, block, side)}
+        onMouseUp={() => handleSelectionCapture(block, side)}
+        onTouchEnd={() => setTimeout(() => handleSelectionCapture(block, side), 80)}
         onClick={handleRichClick}
-        className={`prose-block font-serif-read ${headingCls}`}
+        className={`prose-block reader-prose ${fontClass} ${headingCls}`}
         dangerouslySetInnerHTML={{ __html: html }}
       />
     );
   };
 
+  const renderEditArea = (block: BlockItem) => (
+    <div className="space-y-2.5 p-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--accent-border)] shadow-sm">
+      <textarea
+        rows={4}
+        value={editText}
+        onChange={(e) => setEditText(e.target.value)}
+        className="w-full p-3 text-base sm:text-sm rounded-xl sl-input resize-y"
+        autoFocus
+      />
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+        <span className="text-[var(--ink-muted)]">
+          {data?.source.scope === 'public' && user.role !== 'admin'
+            ? '保存为个人译文覆盖（不影响全站共享译文）'
+            : '保存为共享译文'}
+        </span>
+        <div className="flex items-center justify-end gap-2">
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              setEditingBlockId(null);
+            }}
+            className="px-3 py-1.5 rounded-lg sl-btn-secondary font-medium"
+          >
+            取消
+          </button>
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              handleSaveManualTranslation(block.id);
+            }}
+            className="px-3.5 py-1.5 rounded-lg sl-btn-primary font-medium"
+          >
+            保存译文
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
   if (loading || !data) {
     return (
-      <div className="h-full flex items-center justify-center text-sm text-[#6d665c]">
-        <RefreshCw className="w-4 h-4 animate-spin mr-2" /> 正在加载条目（如为按需线上页面将自动同步最新正文）...
+      <div className="h-full flex flex-col bg-[var(--bg-reading)]">
+        <div className="h-14 border-b border-[var(--border-subtle)] bg-[var(--bg-header)] px-4 flex items-center gap-3">
+          <div className="w-8 h-8 rounded-lg bg-[var(--bg-subtle)] animate-pulse" />
+          <div className="h-4 w-48 rounded-md bg-[var(--bg-subtle)] animate-pulse" />
+        </div>
+        <div className="flex-1 overflow-y-auto px-5 sm:px-8 py-10">
+          <div className="max-w-3xl mx-auto space-y-6">
+            <div className="space-y-3">
+              <div className="h-4 w-28 rounded-full bg-[var(--bg-subtle)] animate-pulse" />
+              <div className="h-8 w-3/4 rounded-xl bg-[var(--bg-subtle)] animate-pulse" />
+            </div>
+            <div className="space-y-3 pt-4">
+              {[1, 2, 3, 4].map((i) => (
+                <div key={i} className="space-y-2 py-2">
+                  <div className="h-4 w-full rounded bg-[var(--bg-subtle)] animate-pulse" />
+                  <div className="h-4 w-11/12 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                  <div className="h-4 w-4/5 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                </div>
+              ))}
+            </div>
+            <div className="flex items-center justify-center gap-2 text-xs text-[var(--ink-muted)] pt-4">
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              <span>正在加载正文（按需线上页面将自动同步最新内容）...</span>
+            </div>
+          </div>
+        </div>
       </div>
     );
   }
 
   const orphanedAnns = annotations.filter((a) => Boolean(a.is_orphaned));
   const activeAnns = annotations.filter((a) => !a.is_orphaned);
+  const canvasWidthCls =
+    isBilingual && activeLayout === 'side-by-side'
+      ? CONTENT_WIDTH_MAP[prefs.contentWidth].dual
+      : CONTENT_WIDTH_MAP[prefs.contentWidth].single;
+
+  const primaryModes: { id: ReaderModeKey; label: string; title: string; icon: React.ComponentType<any> }[] = [
+    { id: 'sentence', label: '逐句', title: '逐句对照双语模式', icon: AlignLeft },
+    { id: 'paragraph', label: '逐段', title: '逐段对照双语模式', icon: Pilcrow },
+    { id: 'original', label: '原文', title: '纯原文模式（可点按速览译文）', icon: FileText },
+    { id: 'translated', label: '译文', title: '纯译文模式（可点按速览原文）', icon: Languages },
+  ];
+
+  const desktopLayouts: { id: 'side-by-side' | 'interleaved'; label: string; shortLabel: string; icon: React.ComponentType<any> }[] = [
+    { id: 'side-by-side', label: '左右对照', shortLabel: '左右', icon: Columns2 },
+    { id: 'interleaved', label: '上下交错', shortLabel: '上下', icon: Rows3 },
+  ];
+
+  const mobileLayoutMeta: Record<BilingualLayoutKey, { label: string; fullLabel: string; icon: React.ComponentType<any> }> = {
+    interleaved: { label: '上下', fullLabel: '上下交错', icon: Rows3 },
+    'side-by-side': { label: '左右', fullLabel: '左右对照', icon: Columns2 },
+    'split-vertical': { label: '分屏', fullLabel: '上下分屏', icon: SplitSquareVertical },
+  };
+  const MobileLayoutIcon = mobileLayoutMeta[prefs.mobileLayout].icon;
+
+  const drawerButtons: { id: Exclude<DrawerTab, 'none'>; label: string; icon: React.ComponentType<any>; badge?: number }[] = [
+    { id: 'toc', label: '目录', icon: List, badge: headings.length > 0 ? headings.length : undefined },
+    { id: 'annotations', label: '批注', icon: Highlighter, badge: annotations.length > 0 ? annotations.length : undefined },
+    { id: 'summary', label: '摘要', icon: Sparkles },
+    { id: 'rag', label: '问答', icon: MessageSquare },
+  ];
 
   return (
-    <div className="h-full flex flex-col overflow-hidden bg-[#faf8f5]">
-      {/* Reader Header */}
-      <header className="px-4 py-2.5 bg-white border-b border-[#e6dfd3] flex items-center justify-between gap-3 flex-wrap shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <button
-            onClick={() => onBackToSource(data.source.id)}
-            className="p-1.5 rounded-lg hover:bg-[#f3efe8] text-[#5c564d]"
-            title="返回书源目录"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </button>
-          <div className="min-w-0">
-            <div className="text-[11px] text-[#7c7469] truncate">
-              {data.source.title}
-              {data.entry.detected_language && ` · ${data.entry.detected_language}`}
+    <div className="h-full flex flex-col overflow-hidden bg-[var(--bg-reading)] text-[var(--ink-primary)] relative">
+      {/* Sticky Minimal Reader Header */}
+      <header className="relative z-30 bg-[var(--bg-header)] backdrop-blur-md border-b border-[var(--border-subtle)] shrink-0 safe-pt">
+        <div className="px-3 sm:px-4 h-13 sm:h-14 flex items-center justify-between gap-2">
+          {/* Left: Back + Sidebar toggle + Title */}
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+            <button
+              onClick={() => onBackToSource(data.source.id)}
+              className="w-9 h-9 rounded-xl sl-btn-ghost flex items-center justify-center shrink-0"
+              title="返回书源目录"
+            >
+              <ArrowLeft className="w-[18px] h-[18px]" />
+            </button>
+
+            <button
+              onClick={() => updatePrefs({ sidebarCollapsed: !prefs.sidebarCollapsed })}
+              className="hidden lg:flex w-9 h-9 rounded-xl sl-btn-ghost items-center justify-center shrink-0"
+              title={prefs.sidebarCollapsed ? '展开左侧边栏' : '收起侧边栏（专注阅读）'}
+            >
+              {prefs.sidebarCollapsed ? (
+                <PanelLeftOpen className="w-[18px] h-[18px]" />
+              ) : (
+                <PanelLeftClose className="w-[18px] h-[18px]" />
+              )}
+            </button>
+
+            <div className="min-w-0 pr-1">
+              <div className="text-[11px] text-[var(--ink-muted)] truncate leading-tight hidden sm:block">
+                {data.source.title}
+              </div>
+              <div className="text-[14px] font-semibold text-[var(--ink-primary)] truncate leading-tight">
+                {data.entry.title}
+              </div>
             </div>
-            <h1 className="text-sm font-semibold text-[#1f1d1a] truncate">{data.entry.title}</h1>
+          </div>
+
+          {/* Center: Desktop Primary Mode (逐句 / 逐段 / 原文 / 译文) + Orthogonal Layout Switcher (左右 / 上下) */}
+          <div className="hidden md:flex items-center gap-2 shrink-0">
+            <div className="flex items-center bg-[var(--bg-subtle)] p-1 rounded-xl border border-[var(--border-subtle)]">
+              {primaryModes.map((m) => {
+                const Icon = m.icon;
+                const active = readerMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    onClick={() => setReaderMode(m.id)}
+                    title={m.title}
+                    className={`px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 text-xs font-medium transition-all ${
+                      active
+                        ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-xs'
+                        : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{m.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {isBilingual && (
+              <div className="flex items-center bg-[var(--bg-subtle)] p-1 rounded-xl border border-[var(--border-subtle)]">
+                {desktopLayouts.map((l) => {
+                  const Icon = l.icon;
+                  const active = prefs.desktopLayout === l.id;
+                  return (
+                    <button
+                      key={l.id}
+                      onClick={() => setBilingualLayout(l.id)}
+                      title={l.label}
+                      className={`px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 text-xs font-medium transition-all ${
+                        active
+                          ? 'bg-[var(--bg-surface)] text-[var(--accent-text)] shadow-xs'
+                          : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      <span className="hidden xl:inline">{l.label}</span>
+                      <span className="xl:hidden">{l.shortLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Right: Compact Controls */}
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            {/* Mobile Quick Layout Switcher Pill (only when in 逐句 / 逐段 bilingual mode) */}
+            {isBilingual && (
+              <button
+                onClick={cycleMobileLayout}
+                className="md:hidden h-8 px-2.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-[var(--ink-primary)] text-xs font-medium flex items-center gap-1 active:scale-95 transition-transform"
+                title={`当前：${mobileLayoutMeta[prefs.mobileLayout].fullLabel}，点击切换排版`}
+              >
+                <MobileLayoutIcon className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+                <span>{mobileLayoutMeta[prefs.mobileLayout].label}</span>
+              </button>
+            )}
+
+            {/* Active Streaming Progress Pill */}
+            {translating && (
+              <button
+                onClick={() => {
+                  abortRef.current?.abort();
+                  setTranslating(false);
+                }}
+                className="h-9 px-2.5 rounded-xl bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)] border border-[var(--status-warn-border)] text-xs font-medium flex items-center gap-1.5"
+                title="点击停止流式翻译"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                <span className="tabular-nums">
+                  {streamProgress ? `${streamProgress.done}/${streamProgress.total}` : '翻译中'}
+                </span>
+              </button>
+            )}
+
+            {/* Aa Typography & Theme Button */}
+            <button
+              onClick={() => {
+                setShowAppearance((v) => !v);
+                setShowMoreMenu(false);
+              }}
+              className={`h-9 px-2.5 rounded-xl text-[13px] font-serif-read font-semibold transition-colors flex items-center justify-center border ${
+                showAppearance
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent-border)]'
+                  : 'border-transparent sl-btn-ghost'
+              }`}
+              title="阅读排版与主题设置"
+            >
+              Aa
+            </button>
+
+            {/* Desktop Bookmark Quick Toggle */}
+            <button
+              onClick={handleToggleBookmark}
+              className="hidden sm:flex w-9 h-9 rounded-xl sl-btn-ghost items-center justify-center"
+              title={isBookmarked ? '取消收藏' : '收藏条目'}
+            >
+              <Star
+                className={`w-[17px] h-[17px] ${
+                  isBookmarked ? 'fill-amber-400 text-amber-400' : 'text-[var(--ink-secondary)]'
+                }`}
+              />
+            </button>
+
+            {/* Desktop Drawer Tool Group */}
+            <div className="hidden md:flex items-center bg-[var(--bg-subtle)] p-1 rounded-xl border border-[var(--border-subtle)]">
+              {drawerButtons.map((d) => {
+                const Icon = d.icon;
+                const active = drawerTab === d.id;
+                return (
+                  <button
+                    key={d.id}
+                    onClick={() => setDrawerTab(active ? 'none' : d.id)}
+                    title={d.label}
+                    className={`relative px-2 py-1.5 rounded-lg transition-all flex items-center gap-1 text-xs font-medium ${
+                      active
+                        ? 'bg-[var(--accent)] text-white shadow-xs'
+                        : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {d.badge !== undefined && (
+                      <span
+                        className={`text-[10px] tabular-nums ${
+                          active ? 'text-white/90' : 'text-[var(--ink-muted)]'
+                        }`}
+                      >
+                        {d.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* More Actions Menu Button */}
+            <button
+              onClick={() => {
+                setShowMoreMenu((v) => !v);
+                setShowAppearance(false);
+              }}
+              className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors ${
+                showMoreMenu ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]' : 'sl-btn-ghost'
+              }`}
+              title="更多操作"
+            >
+              <MoreHorizontal className="w-[18px] h-[18px]" />
+            </button>
           </div>
         </div>
 
-        {/* Center 4-Mode View Switcher */}
-        <div className="flex items-center bg-[#f3efe8] p-0.5 rounded-lg text-xs">
-          {[
-            { id: 'side-by-side', label: '左右对照', icon: Columns2 },
-            { id: 'interleaved', label: '上下交错', icon: Rows3 },
-            { id: 'original', label: '纯原文', icon: FileText },
-            { id: 'translated', label: '纯译文', icon: Languages },
-          ].map((m) => {
-            const Icon = m.icon;
-            return (
-              <button
-                key={m.id}
-                onClick={() => setViewMode(m.id as ViewMode)}
-                className={`px-2.5 py-1 rounded-md flex items-center gap-1 font-medium transition ${
-                  viewMode === m.id ? 'bg-white text-[#1f1d1a] shadow-xs' : 'text-[#6d665c] hover:text-[#1f1d1a]'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{m.label}</span>
-              </button>
-            );
-          })}
+        {/* Razor-thin Top Reading Progress Bar */}
+        <div className="h-[2px] w-full bg-transparent overflow-hidden">
+          <div
+            className="h-full bg-gradient-to-r from-indigo-500 to-violet-500 transition-[width] duration-150 ease-out"
+            style={{ width: `${scrollProgress}%` }}
+          />
         </div>
+      </header>
 
-        {/* Right Actions */}
-        <div className="flex items-center gap-1.5 flex-wrap">
-          {translating ? (
+      {/* Backdrop for Appearance / More popovers */}
+      {(showAppearance || showMoreMenu) && (
+        <div
+          className="fixed inset-0 z-30"
+          onClick={() => {
+            setShowAppearance(false);
+            setShowMoreMenu(false);
+          }}
+        />
+      )}
+
+      {/* Typography & Theme Popover ("Aa") */}
+      {showAppearance && (
+        <div className="fixed top-15 right-3 sm:right-4 z-40 w-[calc(100vw-24px)] max-w-[320px] sl-popover rounded-2xl p-4 space-y-4 animate-slide-up">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-[var(--ink-primary)] tracking-wide">阅读外观与排版</span>
+            <button onClick={() => setShowAppearance(false)} className="p-1 rounded-lg sl-btn-ghost">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Theme Swatches */}
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium text-[var(--ink-muted)]">主题配色</div>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: 'light', label: '简白', bg: '#FCFCFA', fg: '#18181B', ring: '#D4D4D8' },
+                  { id: 'sepia', label: '暖纸', bg: '#FAF6ED', fg: '#2A241C', ring: '#D5C7AE' },
+                  { id: 'dark', label: '深色', bg: '#11141B', fg: '#F1F3F7', ring: '#334155' },
+                ] as { id: ThemeMode; label: string; bg: string; fg: string; ring: string }[]
+              ).map((t) => {
+                const active = prefs.theme === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    onClick={() => updatePrefs({ theme: t.id })}
+                    style={{ backgroundColor: t.bg, color: t.fg, borderColor: active ? 'var(--accent)' : t.ring }}
+                    className={`py-2 px-2 rounded-xl border-2 text-xs font-medium flex items-center justify-center gap-1 transition-all ${
+                      active ? 'ring-2 ring-[var(--accent-soft)]' : ''
+                    }`}
+                  >
+                    {active && <Check className="w-3 h-3" />}
+                    <span>{t.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Font Family */}
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium text-[var(--ink-muted)]">正文字体</div>
+            <div className="grid grid-cols-2 gap-1.5 bg-[var(--bg-subtle)] p-1 rounded-xl">
+              {(
+                [
+                  { id: 'serif', label: '衬线书卷', cls: 'font-serif-read' },
+                  { id: 'sans', label: '现代无衬线', cls: 'font-sans-read' },
+                ] as { id: FontFamilyKey; label: string; cls: string }[]
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  onClick={() => updatePrefs({ fontFamily: f.id })}
+                  className={`py-1.5 rounded-lg text-xs font-medium transition-all ${f.cls} ${
+                    prefs.fontFamily === f.id
+                      ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-xs'
+                      : 'text-[var(--ink-secondary)]'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Font Size */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-medium text-[var(--ink-muted)]">字号大小</span>
+              <span className="text-[var(--ink-secondary)] tabular-nums">{FONT_SIZE_MAP[prefs.fontSize].px}</span>
+            </div>
+            <div className="grid grid-cols-4 gap-1 bg-[var(--bg-subtle)] p-1 rounded-xl">
+              {(['sm', 'md', 'lg', 'xl'] as FontSizeKey[]).map((sz) => (
+                <button
+                  key={sz}
+                  onClick={() => updatePrefs({ fontSize: sz })}
+                  className={`py-1.5 rounded-lg text-xs font-medium transition-all ${
+                    prefs.fontSize === sz
+                      ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-xs'
+                      : 'text-[var(--ink-secondary)]'
+                  }`}
+                >
+                  {FONT_SIZE_MAP[sz].label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Line Height */}
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium text-[var(--ink-muted)]">行距呼吸感</div>
+            <div className="grid grid-cols-3 gap-1 bg-[var(--bg-subtle)] p-1 rounded-xl">
+              {(['normal', 'relaxed', 'loose'] as LineHeightKey[]).map((lh) => (
+                <button
+                  key={lh}
+                  onClick={() => updatePrefs({ lineHeight: lh })}
+                  className={`py-1.5 rounded-lg text-xs font-medium transition-all ${
+                    prefs.lineHeight === lh
+                      ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-xs'
+                      : 'text-[var(--ink-secondary)]'
+                  }`}
+                >
+                  {LINE_HEIGHT_MAP[lh].label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Bilingual Layout Selector (applies to both 逐句 & 逐段) */}
+          {isBilingual && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-[var(--ink-muted)]">
+                双语排版方式（{readerMode === 'sentence' ? '逐句' : '逐段'}）
+              </div>
+              <div className={`grid gap-1 bg-[var(--bg-subtle)] p-1 rounded-xl ${isMobileViewport ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                {(isMobileViewport
+                  ? (['interleaved', 'side-by-side', 'split-vertical'] as BilingualLayoutKey[])
+                  : (['side-by-side', 'interleaved'] as BilingualLayoutKey[])
+                ).map((lay) => {
+                  const meta = mobileLayoutMeta[lay];
+                  const Icon = meta.icon;
+                  const active = activeLayout === lay;
+                  return (
+                    <button
+                      key={lay}
+                      onClick={() => setBilingualLayout(lay)}
+                      className={`py-1.5 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 transition-all ${
+                        active
+                          ? 'bg-[var(--bg-surface)] text-[var(--accent-text)] shadow-xs'
+                          : 'text-[var(--ink-secondary)]'
+                      }`}
+                    >
+                      <Icon className="w-3 h-3 shrink-0" />
+                      <span>{meta.fullLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Content Width (Desktop) */}
+          <div className="hidden md:block space-y-1.5">
+            <div className="text-[11px] font-medium text-[var(--ink-muted)]">版面栏宽</div>
+            <div className="grid grid-cols-3 gap-1 bg-[var(--bg-subtle)] p-1 rounded-xl">
+              {(['narrow', 'standard', 'wide'] as ContentWidthKey[]).map((cw) => (
+                <button
+                  key={cw}
+                  onClick={() => updatePrefs({ contentWidth: cw })}
+                  className={`py-1.5 rounded-lg text-xs font-medium transition-all ${
+                    prefs.contentWidth === cw
+                      ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-xs'
+                      : 'text-[var(--ink-secondary)]'
+                  }`}
+                >
+                  {CONTENT_WIDTH_MAP[cw].label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* More Actions Popover */}
+      {showMoreMenu && (
+        <div className="fixed top-15 right-3 sm:right-4 z-40 w-64 sl-popover rounded-2xl p-2 space-y-1 text-[13px] animate-slide-up">
+          {/* Read Status Selector */}
+          <div className="px-2.5 py-2 space-y-1.5">
+            <div className="text-[11px] font-medium text-[var(--ink-muted)]">阅读进度</div>
+            <div className="grid grid-cols-3 gap-1 bg-[var(--bg-subtle)] p-0.5 rounded-lg text-xs">
+              {(
+                [
+                  { id: 'unread', label: '未读' },
+                  { id: 'reading', label: '在读' },
+                  { id: 'done', label: '已读' },
+                ] as const
+              ).map((st) => (
+                <button
+                  key={st.id}
+                  onClick={() => updateProgress(null, 0, st.id)}
+                  className={`py-1 rounded-md font-medium transition-colors ${
+                    readStatus === st.id
+                      ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-xs'
+                      : 'text-[var(--ink-secondary)]'
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="h-px bg-[var(--border-subtle)] my-1" />
+
+          <button
+            onClick={() => {
+              handleToggleBookmark();
+              setShowMoreMenu(false);
+            }}
+            className="w-full px-3 py-2 rounded-xl sl-btn-ghost flex items-center gap-2.5 text-left"
+          >
+            <Star className={`w-4 h-4 ${isBookmarked ? 'fill-amber-400 text-amber-400' : ''}`} />
+            <span>{isBookmarked ? '取消收藏条目' : '收藏此条目'}</span>
+          </button>
+
+          {!translating && (
             <button
               onClick={() => {
-                abortRef.current?.abort();
-                setTranslating(false);
+                startStreamingTranslation(entryId, true);
+                setShowMoreMenu(false);
               }}
-              className="px-2.5 py-1.5 rounded-lg bg-amber-100 text-amber-900 text-xs font-medium flex items-center gap-1"
+              className="w-full px-3 py-2 rounded-xl sl-btn-ghost flex items-center gap-2.5 text-left"
             >
-              <Square className="w-3 h-3 fill-amber-700" />
-              {streamProgress ? `翻译中 ${streamProgress.done}/${streamProgress.total}` : '翻译中...'}
-            </button>
-          ) : (
-            <button
-              onClick={() => startStreamingTranslation(entryId, true)}
-              className="px-2.5 py-1.5 rounded-lg border border-[#dfd8cb] hover:bg-[#f3efe8] text-xs flex items-center gap-1"
-              title="重新翻译全部需要翻译的块"
-            >
-              <Languages className="w-3.5 h-3.5 text-[#3b4cca]" /> 翻译
+              <Languages className="w-4 h-4 text-[var(--accent-text)]" />
+              <span>重新翻译全文</span>
             </button>
           )}
 
@@ -592,113 +1375,97 @@ export const BilingualReader: React.FC<Props> = ({
             <button
               onClick={handleForceRefresh}
               disabled={refreshing}
-              className="px-2.5 py-1.5 rounded-lg border border-[#dfd8cb] hover:bg-[#f3efe8] text-xs flex items-center gap-1"
-              title="强制从源站抓取最新内容"
+              className="w-full px-3 py-2 rounded-xl sl-btn-ghost flex items-center gap-2.5 text-left disabled:opacity-50"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} /> 刷新
+              <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+              <span>{refreshing ? '正在抓取最新内容...' : '刷新源站最新正文'}</span>
             </button>
           )}
 
           {data.entry.raw_blob_sha256 && (
             <button
-              onClick={() => setShowPdf((v) => !v)}
-              className={`px-2.5 py-1.5 rounded-lg border text-xs ${
-                showPdf ? 'bg-[#2c357a] text-white border-[#2c357a]' : 'border-[#dfd8cb] hover:bg-[#f3efe8]'
-              }`}
+              onClick={() => {
+                setShowPdf((v) => !v);
+                setShowMoreMenu(false);
+              }}
+              className="w-full px-3 py-2 rounded-xl sl-btn-ghost flex items-center gap-2.5 text-left"
             >
-              {showPdf ? '关闭原 PDF' : '查看原 PDF'}
+              <BookOpen className="w-4 h-4" />
+              <span>{showPdf ? '关闭原始 PDF' : '查看原始 PDF'}</span>
             </button>
           )}
 
-          <select
-            value={readStatus}
-            onChange={(e) => updateProgress(null, 0, e.target.value as any)}
-            className="px-2 py-1.5 rounded-lg border border-[#dfd8cb] bg-white text-xs"
-          >
-            <option value="unread">未读</option>
-            <option value="reading">在读</option>
-            <option value="done">已读</option>
-          </select>
-
-          <button
-            onClick={handleToggleBookmark}
-            className="p-1.5 rounded-lg border border-[#dfd8cb] hover:bg-[#f3efe8]"
-            title="收藏条目"
-          >
-            <Star className={`w-3.5 h-3.5 ${isBookmarked ? 'fill-amber-500 text-amber-500' : 'text-[#6d665c]'}`} />
-          </button>
+          {data.entry.source_url && (
+            <a
+              href={data.entry.source_url}
+              target="_blank"
+              rel="noreferrer"
+              onClick={() => setShowMoreMenu(false)}
+              className="w-full px-3 py-2 rounded-xl sl-btn-ghost flex items-center gap-2.5 text-left"
+            >
+              <ExternalLink className="w-4 h-4" />
+              <span>访问原文网页</span>
+            </a>
+          )}
 
           <a
             href={`/api/transfer/export/markdown/entry/${entryId}?mode=bilingual`}
-            className="p-1.5 rounded-lg border border-[#dfd8cb] hover:bg-[#f3efe8] text-[#5c564d]"
-            title="导出双语 Markdown"
+            onClick={() => setShowMoreMenu(false)}
+            className="w-full px-3 py-2 rounded-xl sl-btn-ghost flex items-center gap-2.5 text-left"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-4 h-4" />
+            <span>导出双语 Markdown</span>
           </a>
-
-          <div className="flex items-center border border-[#dfd8cb] rounded-lg overflow-hidden">
-            {[
-              { id: 'annotations', icon: Highlighter, title: `批注 (${annotations.length})` },
-              { id: 'summary', icon: Sparkles, title: 'AI 摘要' },
-              { id: 'rag', icon: MessageSquare, title: '条目 AI 问答' },
-            ].map((d) => {
-              const Icon = d.icon;
-              return (
-                <button
-                  key={d.id}
-                  onClick={() => setDrawerTab(drawerTab === d.id ? 'none' : (d.id as any))}
-                  title={d.title}
-                  className={`p-1.5 transition ${
-                    drawerTab === d.id ? 'bg-[#2c357a] text-white' : 'bg-white text-[#5c564d] hover:bg-[#f3efe8]'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                </button>
-              );
-            })}
-          </div>
         </div>
-      </header>
+      )}
 
-      {/* Banners */}
+      {/* Status Banners */}
       {data.entry.status === 'archived_offline' && (
-        <div className="px-5 py-2 bg-stone-100 border-b border-stone-300 text-xs text-stone-700 flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-          源站页面已下线（404/410），当前为<strong>下线归档只读副本</strong>，所有本地正文与批注均已完整保留。
+        <div className="px-4 sm:px-6 py-2.5 bg-[var(--status-warn-bg)] border-b border-[var(--status-warn-border)] text-xs text-[var(--status-warn-ink)] flex items-center gap-2 shrink-0">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>源站页面已下线（404/410），当前为下线归档只读副本，本地正文与批注已完整保留。</span>
         </div>
       )}
       {data.sync_error && (
-        <div className="px-5 py-2 bg-amber-50 border-b border-amber-200 text-xs text-amber-900">
+        <div className="px-4 sm:px-6 py-2 bg-[var(--status-warn-bg)] border-b border-[var(--status-warn-border)] text-xs text-[var(--status-warn-ink)] shrink-0">
           按需更新源站时遇到网络异常（已展示本地缓存）：{data.sync_error}
         </div>
       )}
       {streamError && (
-        <div className="px-5 py-2 bg-red-50 border-b border-red-200 text-xs text-red-700 flex items-center justify-between">
-          <span>{streamError}</span>
-          <button onClick={onOpenSettings} className="underline font-medium ml-3">
+        <div className="px-4 sm:px-6 py-2.5 bg-[var(--status-danger-bg)] border-b border-[var(--status-danger-border)] text-xs text-[var(--status-danger-ink)] flex items-center justify-between gap-3 shrink-0">
+          <span className="min-w-0 break-words">{streamError}</span>
+          <button onClick={onOpenSettings} className="underline font-semibold shrink-0">
             前往模型设置
           </button>
         </div>
       )}
 
-      {/* Main Split Area */}
-      <div className="flex-1 flex overflow-hidden">
-        {/* Optional Original PDF pane */}
+      {/* Main Reader Split Body */}
+      <div className="flex-1 flex overflow-hidden relative">
+        {/* Optional Original PDF Pane: Full-width on mobile, 50% split on lg+ */}
         {showPdf && data.entry.raw_blob_sha256 && (
-          <div className="w-1/2 border-r border-[#e6dfd3] bg-stone-800 flex flex-col">
-            <div className="px-3 py-1.5 bg-stone-900 text-stone-200 text-xs flex justify-between items-center">
-              <span>
-                原始 PDF 文档
-                {data.entry.meta?.page_start ? `（第 ${data.entry.meta.page_start}-${data.entry.meta.page_end} 页）` : ''}
+          <div className="w-full lg:w-1/2 border-r border-[var(--border-subtle)] bg-zinc-900 flex flex-col shrink-0">
+            <div className="px-4 py-2 bg-zinc-950 text-zinc-200 text-xs flex justify-between items-center gap-2">
+              <span className="truncate">
+                原始 PDF
+                {data.entry.meta?.page_start ? ` · 第 ${data.entry.meta.page_start}-${data.entry.meta.page_end} 页` : ''}
               </span>
-              <a
-                href={`/api/blobs/${data.entry.raw_blob_sha256}`}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center gap-1 hover:underline"
-              >
-                新窗口打开 <ExternalLink className="w-3 h-3" />
-              </a>
+              <div className="flex items-center gap-3 shrink-0">
+                <a
+                  href={`/api/blobs/${data.entry.raw_blob_sha256}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex items-center gap-1 hover:underline text-indigo-300"
+                >
+                  新窗口 <ExternalLink className="w-3 h-3" />
+                </a>
+                <button
+                  onClick={() => setShowPdf(false)}
+                  className="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-white"
+                >
+                  返回正文
+                </button>
+              </div>
             </div>
             <iframe
               src={`/api/blobs/${data.entry.raw_blob_sha256}${
@@ -710,84 +1477,418 @@ export const BilingualReader: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Bilingual Document Canvas */}
-        <div className="flex-1 overflow-y-auto px-4 md:px-8 py-6">
-          <div className={viewMode === 'side-by-side' ? 'max-w-6xl mx-auto' : 'max-w-3xl mx-auto'}>
-            {viewMode === 'side-by-side' && (
-              <div className="grid grid-cols-2 gap-6 pb-2 mb-4 border-b border-[#e6dfd3] text-xs font-medium text-[#7c7469]">
-                <div>原文（Original）</div>
-                <div>现代汉语白话译文（Translated）</div>
+        {/* Bilingual Document Canvas OR Mobile Vertical Split-Screen Reader */}
+        {isBilingual && activeLayout === 'split-vertical' ? (
+          <div className={`flex-1 flex flex-col overflow-hidden ${showPdf ? 'hidden lg:flex' : 'flex'}`} style={proseStyle}>
+            {/* Top Pane: Original Text */}
+            <div
+              ref={splitTopRef}
+              onPointerDown={() => markSplitDriver('top')}
+              onTouchStart={() => markSplitDriver('top')}
+              onWheel={() => markSplitDriver('top')}
+              onScroll={() => handleSplitScroll('top')}
+              style={{ flexBasis: `${splitRatio}%` }}
+              className="relative min-h-0 overflow-y-auto px-4 py-4 bg-[var(--bg-reading)]"
+            >
+              <div className="max-w-3xl mx-auto space-y-2.5 pb-[45vh]">
+                <div className="pb-3 mb-2 border-b border-[var(--border-subtle)] space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
+                    <span className="px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium">
+                      {data.source.title}
+                    </span>
+                    <span>· 滚动或点按{readerMode === 'sentence' ? '句子' : '段落'}自动对齐</span>
+                  </div>
+                  <h1 className={`text-xl font-bold tracking-tight text-[var(--ink-primary)] leading-snug ${fontClass}`}>
+                    {data.entry.title}
+                  </h1>
+                </div>
+
+                {blocks.map((block) => {
+                  const isPulsed = pulsedBlockId === block.id;
+                  const pairs = readerMode === 'sentence' ? alignedBlocksMap.get(block.id) || null : null;
+
+                  if (pairs && pairs.length > 1) {
+                    const origAnns = annotations.filter(
+                      (a) => a.block_id === block.id && a.side === 'original' && !a.is_orphaned
+                    );
+                    return (
+                      <div key={block.id} data-split-block={block.id} className="space-y-1.5 py-1">
+                        {pairs.map((pair, pIdx) => {
+                          const unitId = `${block.id}:${pIdx}`;
+                          const isUnitSelected = activeSentenceKey === unitId;
+                          const isUnitSynced = syncedUnitId === unitId;
+                          return (
+                            <div
+                              key={unitId}
+                              data-split-unit={unitId}
+                              onClick={() => handleSplitUnitTap(block, 'top', unitId)}
+                              className={`rounded-xl px-2.5 py-1.5 -mx-2.5 transition-colors border-l-2 ${
+                                isUnitSelected
+                                  ? 'border-[var(--accent)] bg-[var(--accent-soft)]/55 ring-1 ring-[var(--accent-border)]'
+                                  : isUnitSynced
+                                  ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)]/25'
+                                  : 'border-transparent'
+                              }`}
+                            >
+                              <div
+                                onClick={handleRichClick}
+                                className={`prose-block reader-prose ${fontClass}`}
+                                dangerouslySetInnerHTML={{ __html: renderMarkdownRich(pair.original, origAnns) }}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  }
+
+                  const isUnitSelected = activeBlockId === block.id && !activeSentenceKey;
+                  const isUnitSynced = syncedUnitId === block.id;
+                  return (
+                    <div
+                      key={block.id}
+                      data-split-block={block.id}
+                      data-split-unit={block.id}
+                      onClick={() => handleSplitUnitTap(block, 'top', block.id)}
+                      className={`rounded-xl px-2.5 py-2 -mx-2.5 transition-colors border-l-2 ${
+                        isPulsed
+                          ? 'block-focus-pulse border-[var(--accent)]'
+                          : isUnitSelected
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)]/50 ring-1 ring-[var(--accent-border)]'
+                          : isUnitSynced
+                          ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)]/25'
+                          : 'border-transparent'
+                      }`}
+                    >
+                      {renderBlockBody(block, 'original')}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Slim Synchronized Split Control Bar */}
+            <div className="h-9 px-3 bg-[var(--bg-surface)] border-y border-[var(--border-default)] flex items-center justify-between gap-2 text-[11px] shrink-0 select-none z-10 shadow-2xs">
+              <span className="font-semibold text-[var(--ink-muted)]">↑ 原文</span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => setSplitSyncLocked((v) => !v)}
+                  className={`px-2 py-1 rounded-lg font-medium flex items-center gap-1 transition-colors ${
+                    splitSyncLocked
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                      : 'bg-[var(--bg-subtle)] text-[var(--ink-muted)]'
+                  }`}
+                >
+                  {splitSyncLocked ? <Link2 className="w-3 h-3" /> : <Unlink2 className="w-3 h-3" />}
+                  <span>{splitSyncLocked ? '同步联动' : '自由滚动'}</span>
+                </button>
+                <button
+                  onClick={() => setSplitRatio((r) => (r === '50' ? '40' : r === '40' ? '60' : '50'))}
+                  className="px-2 py-1 rounded-lg bg-[var(--bg-subtle)] text-[var(--ink-secondary)] font-medium flex items-center gap-1 tabular-nums"
+                  title="切换上下分屏比例"
+                >
+                  <SplitSquareVertical className="w-3 h-3" />
+                  <span>{splitRatio}:{100 - Number(splitRatio)}</span>
+                </button>
+              </div>
+              <span className="font-semibold text-[var(--accent-text)]">译文 ↓</span>
+            </div>
+
+            {/* Bottom Pane: Translation Text */}
+            <div
+              ref={splitBottomRef}
+              onPointerDown={() => markSplitDriver('bottom')}
+              onTouchStart={() => markSplitDriver('bottom')}
+              onWheel={() => markSplitDriver('bottom')}
+              onScroll={() => handleSplitScroll('bottom')}
+              style={{ flexBasis: `${100 - Number(splitRatio)}%` }}
+              className="relative min-h-0 overflow-y-auto px-4 py-4 bg-[var(--bg-canvas)]"
+            >
+              <div className="max-w-3xl mx-auto space-y-2.5 pb-[45vh]">
+                <div className="pb-2.5 mb-2 border-b border-[var(--border-subtle)] flex items-center justify-between text-xs text-[var(--ink-muted)]">
+                  <span className="font-medium text-[var(--accent-text)]">现代汉语译文</span>
+                  <span className="text-[11px]">{readerMode === 'sentence' ? '逐句同步对齐' : '逐段同步对齐'}</span>
+                </div>
+
+                {blocks.map((block) => {
+                  const isPulsed = pulsedBlockId === block.id;
+                  const isNonText = ['code', 'math', 'image', 'hr'].includes(block.block_type);
+                  const pairs = readerMode === 'sentence' ? alignedBlocksMap.get(block.id) || null : null;
+
+                  if (pairs && pairs.length > 1) {
+                    const transAnns = annotations.filter(
+                      (a) => a.block_id === block.id && a.side === 'translated' && !a.is_orphaned
+                    );
+                    return (
+                      <div key={block.id} data-split-block={block.id} className="space-y-1.5 py-1">
+                        {pairs.map((pair, pIdx) => {
+                          const unitId = `${block.id}:${pIdx}`;
+                          const isUnitSelected = activeSentenceKey === unitId;
+                          const isUnitSynced = syncedUnitId === unitId;
+                          return (
+                            <div
+                              key={unitId}
+                              data-split-unit={unitId}
+                              onClick={() => handleSplitUnitTap(block, 'bottom', unitId)}
+                              className={`rounded-xl px-2.5 py-1.5 -mx-2.5 transition-colors border-l-2 ${
+                                isUnitSelected
+                                  ? 'border-[var(--accent)] bg-[var(--accent-soft)]/55 ring-1 ring-[var(--accent-border)]'
+                                  : isUnitSynced
+                                  ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)]/25'
+                                  : 'border-transparent'
+                              }`}
+                            >
+                              <div
+                                onClick={handleRichClick}
+                                className={`prose-block reader-prose ${fontClass}`}
+                                dangerouslySetInnerHTML={{ __html: renderMarkdownRich(pair.translated, transAnns) }}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  }
+
+                  const isUnitSelected = activeBlockId === block.id && !activeSentenceKey;
+                  const isUnitSynced = syncedUnitId === block.id;
+                  return (
+                    <div
+                      key={block.id}
+                      data-split-block={block.id}
+                      data-split-unit={block.id}
+                      onClick={() => handleSplitUnitTap(block, 'bottom', block.id)}
+                      className={`rounded-xl px-2.5 py-2 -mx-2.5 transition-colors border-l-2 ${
+                        isPulsed
+                          ? 'block-focus-pulse border-[var(--accent)]'
+                          : isUnitSelected
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)]/55 ring-1 ring-[var(--accent-border)]'
+                          : isUnitSynced
+                          ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)]/25'
+                          : 'border-transparent'
+                      }`}
+                    >
+                      {isNonText || !block.needs_translation
+                        ? renderBlockBody(block, 'original')
+                        : renderBlockBody(block, 'translated')}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        ) : (
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleScroll}
+          className={`flex-1 overflow-y-auto px-3 sm:px-7 md:px-10 py-6 sm:py-10 ${
+            showPdf ? 'hidden lg:block' : 'block'
+          }`}
+        >
+          <article className={`${canvasWidthCls} mx-auto transition-[max-width] duration-200`} style={proseStyle}>
+            {/* Editorial Article Hero Header */}
+            <header className="pb-6 sm:pb-8 mb-6 sm:mb-8 border-b border-[var(--border-subtle)] space-y-3.5">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <button
+                  onClick={() => onBackToSource(data.source.id)}
+                  className="px-2.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium hover:opacity-85 transition-opacity"
+                >
+                  {data.source.title}
+                </button>
+                {data.entry.detected_language && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
+                    {data.entry.detected_language}
+                  </span>
+                )}
+                <span className="px-2.5 py-0.5 rounded-full bg-[var(--bg-subtle)] text-[var(--ink-muted)] tabular-nums">
+                  {blocks.length} 段
+                  {translationStats.total > 0 && ` · 已译 ${translationStats.done}/${translationStats.total}`}
+                </span>
+              </div>
+
+              <h1
+                className={`text-2xl sm:text-[30px] font-bold tracking-tight text-[var(--ink-primary)] leading-[1.3] ${fontClass}`}
+              >
+                {data.entry.title}
+              </h1>
+
+              <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs">
+                {data.entry.raw_blob_sha256 && (
+                  <button
+                    onClick={() => setShowPdf((v) => !v)}
+                    className="px-3 py-1.5 rounded-xl sl-btn-secondary flex items-center gap-1.5 font-medium"
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    <span>{showPdf ? '隐藏原 PDF' : '对照原 PDF'}</span>
+                  </button>
+                )}
+                {!translating && translationStats.total > 0 && translationStats.done < translationStats.total && (
+                  <button
+                    onClick={() => startStreamingTranslation(entryId, false)}
+                    className="px-3 py-1.5 rounded-xl sl-btn-primary flex items-center gap-1.5 font-medium"
+                  >
+                    <Languages className="w-3.5 h-3.5" />
+                    <span>继续流式翻译</span>
+                  </button>
+                )}
+                {data.entry.source_url && (
+                  <a
+                    href={data.entry.source_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-3 py-1.5 rounded-xl sl-btn-ghost flex items-center gap-1 text-[var(--ink-muted)] hover:text-[var(--accent-text)]"
+                  >
+                    <span>源站原文</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+            </header>
+
+            {/* Sticky Side-by-Side Column Header */}
+            {isBilingual && activeLayout === 'side-by-side' && (
+              <div className="grid grid-cols-2 gap-3 sm:gap-6 md:gap-10 pb-2.5 mb-4 border-b border-[var(--border-subtle)] text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                <div>原文 · Original</div>
+                <div className="pl-3 sm:pl-5 md:pl-8">现代汉语译文 · Translation</div>
               </div>
             )}
 
-            <div className="space-y-3">
+            {/* Blocks Stream */}
+            <div className="space-y-2.5 sm:space-y-3">
               {blocks.map((block) => {
-                const isHovered = hoveredBlockId === block.id;
+                const isActive = activeBlockId === block.id;
                 const isPulsed = pulsedBlockId === block.id;
                 const isNonText = ['code', 'math', 'image', 'hr'].includes(block.block_type);
                 const isEditing = editingBlockId === block.id;
+                const alignedPairs =
+                  isBilingual && readerMode === 'sentence' && !isNonText && block.needs_translation && !isEditing
+                    ? alignedBlocksMap.get(block.id) || null
+                    : null;
 
                 return (
-                  <div
+                  <section
                     key={block.id}
                     id={`block-${block.id}`}
-                    onMouseEnter={() => setHoveredBlockId(block.id)}
-                    onMouseLeave={() => setHoveredBlockId(null)}
-                    onClick={() => updateProgress(block.id, block.block_index)}
-                    className={`group rounded-xl transition px-3 py-2.5 ${
+                    onClick={() => {
+                      setActiveBlockId(block.id);
+                      updateProgress(block.id, block.block_index);
+                    }}
+                    className={`group relative transition-colors px-2.5 sm:px-4 py-2 sm:py-2.5 -mx-2.5 sm:-mx-4 ${
+                      isBilingual && (activeLayout === 'interleaved' || readerMode === 'sentence') && block.block_type === 'paragraph'
+                        ? 'rounded-xl pb-4 border-b border-[var(--border-subtle)]/65'
+                        : 'rounded-2xl'
+                    } ${
                       isPulsed
                         ? 'block-focus-pulse'
-                        : isHovered
-                        ? 'bg-[#f4f0e8]/80'
-                        : 'bg-transparent'
+                        : isActive
+                        ? 'bg-[var(--block-hover)]'
+                        : 'hover:bg-[var(--block-hover)]'
                     }`}
                   >
-                    {viewMode === 'side-by-side' ? (
+                    {isBilingual && activeLayout === 'side-by-side' ? (
                       isNonText ? (
                         <div>{renderBlockBody(block, 'original')}</div>
-                      ) : (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
-                          <div className="min-w-0">{renderBlockBody(block, 'original')}</div>
-                          <div className="min-w-0 relative">
-                            {isEditing ? (
-                              <div className="space-y-2">
-                                <textarea
-                                  rows={4}
-                                  value={editText}
-                                  onChange={(e) => setEditText(e.target.value)}
-                                  className="w-full p-2.5 text-sm bg-white border border-[#3b4cca] rounded-lg focus:outline-none"
-                                />
-                                <div className="flex items-center justify-between text-xs">
-                                  <span className="text-[#7c7469]">
-                                    {data.source.scope === 'public' && user.role !== 'admin'
-                                      ? '将保存为个人译文覆盖（不影响全站共享译文）'
-                                      : '将保存为共享译文'}
-                                  </span>
-                                  <div className="flex gap-1.5">
-                                    <button
-                                      onClick={() => setEditingBlockId(null)}
-                                      className="px-2.5 py-1 rounded border border-[#dfd8cb]"
-                                    >
-                                      取消
-                                    </button>
-                                    <button
-                                      onClick={() => handleSaveManualTranslation(block.id)}
-                                      className="px-3 py-1 rounded bg-[#2c357a] text-white"
-                                    >
-                                      保存
-                                    </button>
+                      ) : alignedPairs && alignedPairs.length > 1 ? (
+                        /* 逐句 + 左右对照: every single sentence sits horizontally level with its translation! */
+                        (() => {
+                          const origAnns = annotations.filter(
+                            (a) => a.block_id === block.id && a.side === 'original' && !a.is_orphaned
+                          );
+                          const transAnns = annotations.filter(
+                            (a) => a.block_id === block.id && a.side === 'translated' && !a.is_orphaned
+                          );
+                          const isQuote = block.block_type === 'blockquote';
+                          return (
+                            <div
+                              className={`space-y-2 ${
+                                isQuote
+                                  ? 'border-l-[3px] border-[var(--border-strong)] pl-3 py-1 bg-[var(--bg-subtle)]/35 rounded-r-xl italic'
+                                  : ''
+                              }`}
+                            >
+                              {alignedPairs.map((pair, pIdx) => {
+                                const sentKey = `${block.id}:${pIdx}`;
+                                const isSentActive = activeSentenceKey === sentKey;
+                                return (
+                                  <div
+                                    key={sentKey}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setActiveBlockId(block.id);
+                                      setActiveSentenceKey((prev) => (prev === sentKey ? null : sentKey));
+                                      updateProgress(block.id, block.block_index);
+                                    }}
+                                    className={`grid grid-cols-2 gap-3 sm:gap-6 md:gap-10 items-start rounded-xl px-2 py-1.5 -mx-2 transition-colors ${
+                                      isSentActive
+                                        ? 'bg-[var(--accent-soft)]/45 ring-1 ring-[var(--accent-border)]'
+                                        : 'hover:bg-[var(--block-hover)]'
+                                    }`}
+                                  >
+                                    <div className="min-w-0">
+                                      <div
+                                        onMouseUp={() => handleSelectionCapture(block, 'original')}
+                                        onTouchEnd={() => setTimeout(() => handleSelectionCapture(block, 'original'), 80)}
+                                        onClick={handleRichClick}
+                                        className={`prose-block reader-prose ${fontClass} ${isMobileViewport ? '!text-[14.5px] !leading-[1.7]' : ''}`}
+                                        dangerouslySetInnerHTML={{
+                                          __html: renderMarkdownRich(pair.original, origAnns),
+                                        }}
+                                      />
+                                    </div>
+                                    <div className="min-w-0 border-l border-[var(--border-subtle)] pl-3 sm:pl-5 md:pl-8">
+                                      <div
+                                        onMouseUp={() => handleSelectionCapture(block, 'translated')}
+                                        onTouchEnd={() => setTimeout(() => handleSelectionCapture(block, 'translated'), 80)}
+                                        onClick={handleRichClick}
+                                        className={`prose-block reader-prose ${fontClass} ${isMobileViewport ? '!text-[14.5px] !leading-[1.7]' : ''}`}
+                                        dangerouslySetInnerHTML={{
+                                          __html: renderMarkdownRich(pair.translated, transAnns),
+                                        }}
+                                      />
+                                    </div>
                                   </div>
+                                );
+                              })}
+                              {block.personal_override && (
+                                <div className="pt-1 flex items-center gap-2 text-[11px] text-[var(--accent-text)]">
+                                  <span className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)]">个人修订</span>
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleClearPersonalOverride(block.id);
+                                    }}
+                                    className="underline hover:opacity-80"
+                                  >
+                                    恢复共享译文
+                                  </button>
                                 </div>
-                              </div>
+                              )}
+                            </div>
+                          );
+                        })()
+                      ) : (
+                        /* 逐段 + 左右对照 */
+                        <div
+                          className={`grid grid-cols-2 gap-3 sm:gap-6 md:gap-10 items-start ${
+                            isMobileViewport ? 'text-[14.5px]' : ''
+                          }`}
+                        >
+                          <div className="min-w-0">{renderBlockBody(block, 'original')}</div>
+                          <div className="min-w-0 border-l border-[var(--border-subtle)] pl-3 sm:pl-5 md:pl-8">
+                            {isEditing ? (
+                              renderEditArea(block)
                             ) : (
                               <>
                                 {renderBlockBody(block, 'translated')}
                                 {block.personal_override && (
-                                  <div className="mt-1 flex items-center gap-2 text-[11px] text-indigo-700">
-                                    <span>个人修订译文</span>
+                                  <div className="mt-2 flex items-center gap-2 text-[11px] text-[var(--accent-text)]">
+                                    <span className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)]">个人修订</span>
                                     <button
-                                      onClick={() => handleClearPersonalOverride(block.id)}
-                                      className="underline hover:text-indigo-900"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleClearPersonalOverride(block.id);
+                                      }}
+                                      className="underline hover:opacity-80"
                                     >
                                       恢复共享译文
                                     </button>
@@ -798,34 +1899,240 @@ export const BilingualReader: React.FC<Props> = ({
                           </div>
                         </div>
                       )
-                    ) : viewMode === 'interleaved' ? (
-                      <div className="space-y-2">
+                    ) : isBilingual && activeLayout === 'interleaved' ? (
+                      alignedPairs && alignedPairs.length > 1 ? (
+                        /* 逐句 + 上下交错 */
+                        (() => {
+                          const origAnns = annotations.filter(
+                            (a) => a.block_id === block.id && a.side === 'original' && !a.is_orphaned
+                          );
+                          const transAnns = annotations.filter(
+                            (a) => a.block_id === block.id && a.side === 'translated' && !a.is_orphaned
+                          );
+                          const isQuote = block.block_type === 'blockquote';
+
+                          return (
+                            <div
+                              className={`space-y-2.5 ${
+                                isQuote
+                                  ? 'border-l-[3px] border-[var(--border-strong)] pl-3.5 py-1 bg-[var(--bg-subtle)]/35 rounded-r-xl italic'
+                                  : ''
+                              }`}
+                            >
+                              {alignedPairs.map((pair, pIdx) => {
+                                const sentKey = `${block.id}:${pIdx}`;
+                                const isSentActive = activeSentenceKey === sentKey;
+                                return (
+                                  <div
+                                    key={sentKey}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setActiveBlockId(block.id);
+                                      setActiveSentenceKey((prev) => (prev === sentKey ? null : sentKey));
+                                      updateProgress(block.id, block.block_index);
+                                    }}
+                                    className={`rounded-xl transition-colors px-2.5 py-2 -mx-2.5 ${
+                                      isSentActive
+                                        ? 'bg-[var(--accent-soft)]/45 ring-1 ring-[var(--accent-border)]'
+                                        : 'hover:bg-[var(--block-hover)]'
+                                    }`}
+                                  >
+                                    <div
+                                      onMouseUp={() => handleSelectionCapture(block, 'original')}
+                                      onTouchEnd={() => setTimeout(() => handleSelectionCapture(block, 'original'), 80)}
+                                      onClick={handleRichClick}
+                                      className={`prose-block reader-prose ${fontClass}`}
+                                      dangerouslySetInnerHTML={{
+                                        __html: renderMarkdownRich(pair.original, origAnns),
+                                      }}
+                                    />
+                                    <div
+                                      onMouseUp={() => handleSelectionCapture(block, 'translated')}
+                                      onTouchEnd={() => setTimeout(() => handleSelectionCapture(block, 'translated'), 80)}
+                                      onClick={handleRichClick}
+                                      className={`prose-block reader-prose ${fontClass} mt-1.5 pl-3 border-l-2 border-[var(--translation-bar)] text-[0.94em] text-[var(--ink-secondary)]`}
+                                      dangerouslySetInnerHTML={{
+                                        __html: renderMarkdownRich(pair.translated, transAnns),
+                                      }}
+                                    />
+                                  </div>
+                                );
+                              })}
+                              {block.personal_override && (
+                                <div className="pt-1 flex items-center gap-2 text-[11px] text-[var(--accent-text)]">
+                                  <span>个人修订译文</span>
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleClearPersonalOverride(block.id);
+                                    }}
+                                    className="underline"
+                                  >
+                                    恢复共享译文
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()
+                      ) : (
+                        /* 逐段 + 上下交错 */
+                        <div className="space-y-2">
+                          {renderBlockBody(block, 'original')}
+                          {!isNonText && block.needs_translation && (
+                            <div className="pl-3 sm:pl-3.5 py-2 pr-2.5 rounded-r-xl border-l-2 border-[var(--translation-bar)] bg-[var(--translation-bg)]">
+                              {isEditing ? (
+                                renderEditArea(block)
+                              ) : (
+                                <>
+                                  {renderBlockBody(block, 'translated')}
+                                  {block.personal_override && (
+                                    <div className="mt-2 flex items-center gap-2 text-[11px] text-[var(--accent-text)]">
+                                      <span>个人修订译文</span>
+                                      <button
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleClearPersonalOverride(block.id);
+                                        }}
+                                        className="underline"
+                                      >
+                                        恢复共享译文
+                                      </button>
+                                    </div>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    ) : readerMode === 'original' ? (
+                      <div className="space-y-2.5">
                         {renderBlockBody(block, 'original')}
-                        {!isNonText && block.needs_translation ? (
-                          <div className="pl-3.5 border-l-2 border-[#c7cff5] bg-[#f8f9fe]/70 py-1.5 pr-2 rounded-r-lg">
+                        {peekedBlocks[block.id] && !isNonText && block.needs_translation && (
+                          <div className="pl-3.5 py-2.5 pr-3 rounded-r-xl border-l-2 border-[var(--translation-bar)] bg-[var(--translation-bg)] space-y-1.5 animate-fade-in">
+                            <div className="flex items-center justify-between text-[11px] font-medium text-[var(--accent-text)]">
+                              <span>对照译文</span>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setPeekedBlocks((prev) => ({ ...prev, [block.id]: false }));
+                                }}
+                                className="p-0.5 rounded hover:bg-[var(--bg-hover)]"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                             {renderBlockBody(block, 'translated')}
                           </div>
-                        ) : null}
+                        )}
                       </div>
-                    ) : viewMode === 'original' ? (
-                      renderBlockBody(block, 'original')
                     ) : isNonText || !block.needs_translation ? (
                       renderBlockBody(block, 'original')
+                    ) : isEditing ? (
+                      renderEditArea(block)
                     ) : (
-                      renderBlockBody(block, 'translated')
+                      <div className="space-y-2.5">
+                        {renderBlockBody(block, 'translated')}
+                        {peekedBlocks[block.id] && (
+                          <div className="pl-3.5 py-2.5 pr-3 rounded-r-xl border-l-2 border-[var(--border-strong)] bg-[var(--bg-subtle)]/55 space-y-1.5 animate-fade-in">
+                            <div className="flex items-center justify-between text-[11px] font-medium text-[var(--ink-muted)]">
+                              <span>对照原文</span>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setPeekedBlocks((prev) => ({ ...prev, [block.id]: false }));
+                                }}
+                                className="p-0.5 rounded hover:bg-[var(--bg-hover)]"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            {renderBlockBody(block, 'original')}
+                          </div>
+                        )}
+                      </div>
                     )}
 
-                    {/* Subtle inline block actions on hover */}
+                    {/* Desktop Floating Block Actions (perched above top-right border so it never covers text!) */}
                     {!isNonText && block.needs_translation && !isEditing && (
-                      <div className="flex items-center justify-end gap-2 mt-1 opacity-0 group-hover:opacity-100 transition text-[11px] text-[#7c7469]">
+                      <div
+                        className={`hidden md:flex items-center gap-1 absolute -top-3.5 right-3 z-20 px-1.5 py-0.5 rounded-lg bg-[var(--bg-surface-elevated)] border border-[var(--border-default)] shadow-sm text-[11px] text-[var(--ink-secondary)] transition-opacity ${
+                          isActive
+                            ? 'opacity-100 pointer-events-auto'
+                            : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto'
+                        }`}
+                      >
+                        {!isBilingual && (
+                          <>
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPeekedBlocks((prev) => ({ ...prev, [block.id]: !prev[block.id] }));
+                              }}
+                              className="px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover)] hover:text-[var(--accent-text)] flex items-center gap-1 transition-colors"
+                            >
+                              <Eye className="w-3 h-3" />
+                              <span>{readerMode === 'original' ? '看译文' : '看原文'}</span>
+                            </button>
+                            <span className="w-px h-3 bg-[var(--border-subtle)]" />
+                          </>
+                        )}
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
                             handleRetranslateBlock(block.id);
                           }}
-                          className="hover:text-[#2c357a] flex items-center gap-1"
+                          className="px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover)] hover:text-[var(--accent-text)] flex items-center gap-1 transition-colors"
                         >
-                          <RotateCcw className="w-3 h-3" /> 重译此块
+                          <RotateCcw className="w-3 h-3" />
+                          <span>重译</span>
+                        </button>
+                        <span className="w-px h-3 bg-[var(--border-subtle)]" />
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingBlockId(block.id);
+                            setEditText(block.effective_translation || '');
+                          }}
+                          className="px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover)] hover:text-[var(--accent-text)] flex items-center gap-1 transition-colors"
+                        >
+                          <Edit3 className="w-3 h-3" />
+                          <span>修订</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Mobile Tap-to-Reveal Block Actions (only mounts when tapped!) */}
+                    {!isNonText && block.needs_translation && !isEditing && isActive && (
+                      <div className="md:hidden flex items-center justify-end gap-2 mt-2 text-[11px] text-[var(--ink-muted)] animate-fade-in">
+                        {!isBilingual && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPeekedBlocks((prev) => ({ ...prev, [block.id]: !prev[block.id] }));
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] border border-[var(--accent-border)] font-medium flex items-center gap-1"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>
+                              {peekedBlocks[block.id]
+                                ? '收起对照'
+                                : readerMode === 'original'
+                                ? '对照译文'
+                                : '对照原文'}
+                            </span>
+                          </button>
+                        )}
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRetranslateBlock(block.id);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:text-[var(--accent-text)] flex items-center gap-1"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>重译此段</span>
                         </button>
                         <button
                           onClick={(e) => {
@@ -833,211 +2140,405 @@ export const BilingualReader: React.FC<Props> = ({
                             setEditingBlockId(block.id);
                             setEditText(block.effective_translation || '');
                           }}
-                          className="hover:text-[#2c357a] flex items-center gap-1"
+                          className="px-2.5 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:text-[var(--accent-text)] flex items-center gap-1"
                         >
-                          <Edit3 className="w-3 h-3" /> 修订译文
+                          <Edit3 className="w-3 h-3" />
+                          <span>修订译文</span>
                         </button>
                       </div>
                     )}
-                  </div>
+                  </section>
                 );
               })}
             </div>
 
-            {/* Entry footer prev/next */}
-            <div className="mt-10 pt-5 border-t border-[#e6dfd3] flex items-center justify-between text-xs">
-              {data.prev_entry ? (
-                <button
-                  onClick={() => onOpenEntry(data.prev_entry!.id)}
-                  className="flex items-center gap-1 text-[#3b4cca] hover:underline"
-                >
-                  <ChevronLeft className="w-4 h-4" /> 上一篇：{data.prev_entry.title}
-                </button>
-              ) : (
-                <span />
-              )}
-              {data.next_entry && (
-                <button
-                  onClick={() => onOpenEntry(data.next_entry!.id)}
-                  className="flex items-center gap-1 text-[#3b4cca] hover:underline"
-                >
-                  下一篇：{data.next_entry.title} <ChevronRight className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Right Drawer: Annotations / Summary / Scoped RAG */}
-        {drawerTab !== 'none' && (
-          <aside className="w-80 lg:w-96 border-l border-[#e6dfd3] bg-white flex flex-col shrink-0">
-            <div className="px-4 py-3 border-b border-[#eee8dc] flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#1f1d1a]">
-                {drawerTab === 'annotations' ? `划线批注 (${annotations.length})` : drawerTab === 'summary' ? '条目 AI 摘要' : '条目上下文 AI 问答'}
-              </span>
-              <button onClick={() => setDrawerTab('none')} className="p-1 hover:bg-[#f3efe8] rounded">
-                <X className="w-4 h-4 text-[#6d665c]" />
-              </button>
-            </div>
-
-            {drawerTab === 'annotations' && (
-              <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
-                <p className="text-[#7c7469]">在原文或译文侧选中任意文本即可创建多色高亮与 Markdown 笔记。</p>
-
-                {orphanedAnns.length > 0 && (
-                  <div className="space-y-2">
-                    <div className="font-semibold text-amber-800 flex items-center gap-1">
-                      <AlertTriangle className="w-3.5 h-3.5" /> 原文已变更 · 悬空批注 ({orphanedAnns.length})
-                    </div>
-                    {orphanedAnns.map((ann) => (
-                      <div key={ann.id} className="p-3 rounded-xl bg-amber-50/80 border border-amber-200 space-y-1.5">
-                        <div className="text-[11px] text-amber-800 font-medium">原摘录（{ann.side === 'original' ? '原文侧' : '译文侧'}）</div>
-                        <blockquote className="border-l-2 border-amber-400 pl-2 text-[#3a352e]">{ann.quote_text}</blockquote>
-                        {ann.note_md && <p className="text-[#1f1d1a] whitespace-pre-wrap">{ann.note_md}</p>}
-                        <div className="flex justify-end">
-                          <button onClick={() => deleteAnnotation(ann.id)} className="text-red-600 hover:underline">
-                            删除
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {activeAnns.length === 0 && orphanedAnns.length === 0 ? (
-                  <div className="text-center py-8 text-[#9a9286]">暂无批注</div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {activeAnns.map((ann) => (
-                      <div
-                        key={ann.id}
-                        className="p-3 rounded-xl border border-[#e6dfd3] hover:border-[#c9bfa9] transition space-y-1.5 cursor-pointer"
-                        onClick={() => ann.block_id && scrollToBlock(ann.block_id)}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className={`px-1.5 py-0.5 rounded text-[10px] hl-${ann.color}`}>
-                            {ann.side === 'original' ? '原文侧' : '译文侧'}
-                          </span>
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              deleteAnnotation(ann.id);
-                            }}
-                            className="text-[#9a9286] hover:text-red-600"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                        <blockquote className="border-l-2 border-[#c9bfa9] pl-2 text-[#4b463e] line-clamp-3">
-                          {ann.quote_text}
-                        </blockquote>
-                        {ann.note_md && <div className="text-[#1f1d1a] whitespace-pre-wrap pt-1">{ann.note_md}</div>}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {drawerTab === 'summary' && (
-              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-sm">
-                <div className="flex justify-between items-center">
-                  <span className="text-xs text-[#7c7469]">摘要按需生成并持久缓存于 SQLite</span>
+            {/* Editorial Prev / Next Navigation Cards */}
+            {(data.prev_entry || data.next_entry) && (
+              <nav className="mt-12 pt-8 border-t border-[var(--border-subtle)] grid grid-cols-1 sm:grid-cols-2 gap-3 pb-6">
+                {data.prev_entry ? (
                   <button
-                    onClick={() => handleGenerateSummary(Boolean(summaryMd))}
-                    disabled={summaryLoading}
-                    className="px-3 py-1.5 rounded-lg bg-[#2c357a] text-white text-xs font-medium disabled:opacity-50"
+                    onClick={() => onOpenEntry(data.prev_entry!.id)}
+                    className="sl-card-interactive rounded-2xl p-4 text-left flex items-center gap-3 group"
                   >
-                    {summaryLoading ? '生成中...' : summaryMd ? '重新生成' : '生成摘要'}
+                    <ChevronLeft className="w-5 h-5 text-[var(--ink-muted)] group-hover:text-[var(--accent-text)] shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-medium text-[var(--ink-muted)]">上一篇</div>
+                      <div className="text-sm font-semibold text-[var(--ink-primary)] group-hover:text-[var(--accent-text)] truncate mt-0.5">
+                        {data.prev_entry.title}
+                      </div>
+                    </div>
                   </button>
-                </div>
-                {summaryMd ? (
-                  <div
-                    className="prose-block text-sm leading-relaxed"
-                    dangerouslySetInnerHTML={{ __html: renderMarkdownRich(summaryMd) }}
-                  />
                 ) : (
-                  <div className="text-center py-10 text-xs text-[#8a8275]">点击上方按钮为当前条目生成结构化中文摘要</div>
+                  <div className="hidden sm:block" />
                 )}
-              </div>
-            )}
 
-            {drawerTab === 'rag' && (
-              <div className="flex-1 flex flex-col overflow-hidden">
-                <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
-                  {ragMessages.length === 0 && (
-                    <div className="text-center py-8 text-[#8a8275]">针对当前条目提问，回答将附带内容块级可点击引用。</div>
-                  )}
-                  {ragMessages.map((m) => (
-                    <div
-                      key={m.id}
-                      className={`p-3 rounded-xl ${
-                        m.role === 'user' ? 'bg-[#eef0fb] text-[#1f1d1a] ml-6' : 'bg-[#f8f5ef] border border-[#e6dfd3]'
+                {data.next_entry && (
+                  <button
+                    onClick={() => onOpenEntry(data.next_entry!.id)}
+                    className="sl-card-interactive rounded-2xl p-4 text-right flex items-center justify-end gap-3 group"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-medium text-[var(--ink-muted)]">下一篇</div>
+                      <div className="text-sm font-semibold text-[var(--ink-primary)] group-hover:text-[var(--accent-text)] truncate mt-0.5">
+                        {data.next_entry.title}
+                      </div>
+                    </div>
+                    <ChevronRight className="w-5 h-5 text-[var(--ink-muted)] group-hover:text-[var(--accent-text)] shrink-0" />
+                  </button>
+                )}
+              </nav>
+            )}
+          </article>
+        </div>
+        )}
+
+        {/* Responsive Right Drawer (Overlay Sheet on <xl, Docked Panel on xl+) */}
+        {drawerTab !== 'none' && (
+          <>
+            <div
+              className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[2px] xl:hidden animate-fade-in"
+              onClick={() => setDrawerTab('none')}
+            />
+            <aside className="fixed inset-y-0 right-0 z-50 w-full max-w-[380px] xl:static xl:z-auto xl:w-96 border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col shrink-0 shadow-2xl xl:shadow-none animate-slide-in-right xl:animate-none">
+              <div className="px-4 py-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 safe-pt">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-sm font-semibold text-[var(--ink-primary)] truncate">
+                    {drawerTab === 'toc'
+                      ? `文章目录 (${headings.length})`
+                      : drawerTab === 'annotations'
+                      ? `划线批注 (${annotations.length})`
+                      : drawerTab === 'summary'
+                      ? '条目 AI 摘要'
+                      : '条目 AI 问答'}
+                  </span>
+                </div>
+                <button onClick={() => setDrawerTab('none')} className="p-1.5 rounded-lg sl-btn-ghost">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Drawer Inner Tabs for Quick Switching on Mobile */}
+              <div className="px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] grid grid-cols-4 gap-1 xl:hidden">
+                {drawerButtons.map((d) => {
+                  const Icon = d.icon;
+                  const active = drawerTab === d.id;
+                  return (
+                    <button
+                      key={d.id}
+                      onClick={() => setDrawerTab(d.id)}
+                      className={`py-1.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1 transition-colors ${
+                        active
+                          ? 'bg-[var(--bg-surface)] text-[var(--accent-text)] shadow-xs'
+                          : 'text-[var(--ink-secondary)]'
                       }`}
                     >
-                      <div
-                        className="prose-block text-xs leading-relaxed"
-                        dangerouslySetInnerHTML={{ __html: renderMarkdownRich(m.content_md || '...') }}
-                      />
-                      {m.citations && m.citations.length > 0 && (
-                        <div className="mt-2 pt-2 border-t border-[#e6dfd3] flex flex-wrap gap-1">
-                          {m.citations.map((c) => (
-                            <button
-                              key={`${c.block_id}-${c.index}`}
-                              onClick={() => scrollToBlock(c.block_id)}
-                              className="px-1.5 py-0.5 rounded bg-white border border-[#cfd5f6] text-[#2c357a] hover:bg-[#eef0fb] text-[11px]"
-                              title={c.excerpt}
-                            >
-                              [{c.index}] 块 #{c.block_index}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-                <form onSubmit={handleAskEntryRag} className="p-3 border-t border-[#eee8dc] flex gap-2">
-                  <input
-                    value={ragQuestion}
-                    onChange={(e) => setRagQuestion(e.target.value)}
-                    placeholder="向本条目提问..."
-                    className="flex-1 px-3 py-2 text-xs border border-[#dfd8cb] rounded-lg focus:outline-none focus:border-[#3b4cca]"
-                  />
-                  <button
-                    type="submit"
-                    disabled={ragStreaming}
-                    className="px-3 py-2 rounded-lg bg-[#2c357a] text-white disabled:opacity-50"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                  </button>
-                </form>
+                      <Icon className="w-3.5 h-3.5" />
+                      <span>{d.label}</span>
+                    </button>
+                  );
+                })}
               </div>
-            )}
-          </aside>
+
+              {/* TOC Panel */}
+              {drawerTab === 'toc' && (
+                <div className="flex-1 overflow-y-auto p-3 space-y-1">
+                  {headings.length === 0 ? (
+                    <div className="text-center py-12 text-xs text-[var(--ink-muted)]">当前条目未检测到章节标题</div>
+                  ) : (
+                    headings.map((h) => {
+                      const indent = Math.max(0, Math.min(3, (h.level || 1) - 1)) * 14;
+                      return (
+                        <button
+                          key={h.id}
+                          onClick={() => {
+                            scrollToBlock(h.id);
+                            if (window.innerWidth < 1280) setDrawerTab('none');
+                          }}
+                          style={{ paddingLeft: `${12 + indent}px` }}
+                          className="w-full text-left pr-3 py-2 rounded-xl hover:bg-[var(--bg-hover)] transition-colors space-y-0.5"
+                        >
+                          <div className="text-[13px] font-medium text-[var(--ink-primary)] line-clamp-2 leading-snug">
+                            {readerMode === 'translated' && h.effective_translation
+                              ? h.effective_translation
+                              : h.raw_text}
+                          </div>
+                          {isBilingual &&
+                            h.effective_translation &&
+                            h.effective_translation !== h.raw_text && (
+                              <div className="text-xs text-[var(--ink-muted)] line-clamp-1">
+                                {h.effective_translation}
+                              </div>
+                            )}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+
+              {/* Annotations Panel */}
+              {drawerTab === 'annotations' && (
+                <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+                  <p className="text-[var(--ink-muted)] leading-relaxed">
+                    在原文或译文任意位置选中文字，即可创建多色高亮与 Markdown 笔记。
+                  </p>
+
+                  {orphanedAnns.length > 0 && (
+                    <div className="space-y-2.5">
+                      <div className="font-semibold text-[var(--status-warn-ink)] flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5" /> 原文已变更 · 悬空批注 ({orphanedAnns.length})
+                      </div>
+                      {orphanedAnns.map((ann) => (
+                        <div
+                          key={ann.id}
+                          className="p-3.5 rounded-2xl bg-[var(--status-warn-bg)] border border-[var(--status-warn-border)] space-y-2"
+                        >
+                          <div className="text-[11px] text-[var(--status-warn-ink)] font-medium">
+                            原摘录（{ann.side === 'original' ? '原文侧' : '译文侧'}）
+                          </div>
+                          <blockquote className="border-l-2 border-amber-400 pl-2.5 text-[var(--ink-secondary)] leading-relaxed">
+                            {ann.quote_text}
+                          </blockquote>
+                          {ann.note_md && (
+                            <p className="text-[var(--ink-primary)] whitespace-pre-wrap leading-relaxed">{ann.note_md}</p>
+                          )}
+                          <div className="flex justify-end">
+                            <button
+                              onClick={() => deleteAnnotation(ann.id)}
+                              className="text-[var(--status-danger-ink)] hover:underline"
+                            >
+                              删除
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {activeAnns.length === 0 && orphanedAnns.length === 0 ? (
+                    <div className="text-center py-12 text-[var(--ink-muted)]">暂无批注记录</div>
+                  ) : (
+                    <div className="space-y-3">
+                      {activeAnns.map((ann) => (
+                        <div
+                          key={ann.id}
+                          className="p-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--accent-border)] transition-colors space-y-2 cursor-pointer"
+                          onClick={() => {
+                            if (ann.block_id) {
+                              scrollToBlock(ann.block_id);
+                              if (window.innerWidth < 1280) setDrawerTab('none');
+                            }
+                          }}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                              <span className={`w-2.5 h-2.5 rounded-full swatch-${ann.color}`} />
+                              {ann.side === 'original' ? '原文侧' : '译文侧'}
+                            </span>
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                deleteAnnotation(ann.id);
+                              }}
+                              className="p-1 rounded text-[var(--ink-muted)] hover:text-red-500"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <blockquote className="border-l-2 border-[var(--border-strong)] pl-2.5 text-[var(--ink-secondary)] line-clamp-3 leading-relaxed">
+                            {ann.quote_text}
+                          </blockquote>
+                          {ann.note_md && (
+                            <div className="text-[var(--ink-primary)] whitespace-pre-wrap pt-1 leading-relaxed">
+                              {ann.note_md}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Summary Panel */}
+              {drawerTab === 'summary' && (
+                <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--border-subtle)]">
+                    <span className="text-xs text-[var(--ink-muted)]">结构化中文摘要 · 自动持久化缓存</span>
+                    <button
+                      onClick={() => handleGenerateSummary(Boolean(summaryMd))}
+                      disabled={summaryLoading}
+                      className="px-3.5 py-1.5 rounded-xl sl-btn-primary text-xs font-medium disabled:opacity-50 shrink-0"
+                    >
+                      {summaryLoading ? '生成中...' : summaryMd ? '重新生成' : '生成摘要'}
+                    </button>
+                  </div>
+                  {summaryMd ? (
+                    <div
+                      className="prose-block text-[14.5px] leading-[1.8] text-[var(--ink-reading)]"
+                      dangerouslySetInnerHTML={{ __html: renderMarkdownRich(summaryMd) }}
+                    />
+                  ) : (
+                    <div className="text-center py-12 space-y-2">
+                      <Sparkles className="w-8 h-8 text-[var(--ink-faint)] mx-auto" />
+                      <div className="text-xs text-[var(--ink-muted)]">点击右上角按钮为当前条目生成结构化中文摘要</div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Scoped Entry RAG Chat Panel */}
+              {drawerTab === 'rag' && (
+                <div className="flex-1 flex flex-col overflow-hidden">
+                  <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                    {ragMessages.length === 0 && (
+                      <div className="text-center py-10 space-y-2">
+                        <MessageSquare className="w-8 h-8 text-[var(--ink-faint)] mx-auto" />
+                        <p className="text-xs text-[var(--ink-muted)] leading-relaxed px-4">
+                          针对当前条目提问，回答将附带段落级可点击引用，点击即定位原文。
+                        </p>
+                      </div>
+                    )}
+                    {ragMessages.map((m) => (
+                      <div
+                        key={m.id}
+                        className={`p-3.5 rounded-2xl ${
+                          m.role === 'user'
+                            ? 'bg-[var(--accent)] text-white ml-8'
+                            : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] mr-4'
+                        }`}
+                      >
+                        {m.role === 'user' ? (
+                          <div className="text-[13.5px] leading-relaxed whitespace-pre-wrap">{m.content_md}</div>
+                        ) : (
+                          <>
+                            <div
+                              className="prose-block text-[13.5px] leading-[1.75] text-[var(--ink-reading)]"
+                              dangerouslySetInnerHTML={{ __html: renderMarkdownRich(m.content_md || '检索与思考中...') }}
+                            />
+                            {m.citations && m.citations.length > 0 && (
+                              <div className="mt-2.5 pt-2.5 border-t border-[var(--border-subtle)] flex flex-wrap gap-1.5">
+                                {m.citations.map((c) => (
+                                  <button
+                                    key={`${c.block_id}-${c.index}`}
+                                    onClick={() => {
+                                      scrollToBlock(c.block_id);
+                                      if (window.innerWidth < 1280) setDrawerTab('none');
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--accent-border)] text-[var(--accent-text)] hover:bg-[var(--accent-soft)] text-[11px] font-medium transition-colors"
+                                    title={c.excerpt}
+                                  >
+                                    [{c.index}] 块 #{c.block_index}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    ))}
+                    <div ref={ragEndRef} />
+                  </div>
+                  <form onSubmit={handleAskEntryRag} className="p-3 border-t border-[var(--border-subtle)] flex gap-2 safe-pb">
+                    <input
+                      value={ragQuestion}
+                      onChange={(e) => setRagQuestion(e.target.value)}
+                      placeholder="向本条目提问..."
+                      className="flex-1 px-3.5 py-2 text-base sm:text-xs rounded-xl sl-input"
+                    />
+                    <button
+                      type="submit"
+                      disabled={ragStreaming || !ragQuestion.trim()}
+                      className="px-3.5 py-2 rounded-xl sl-btn-primary disabled:opacity-45 shrink-0"
+                    >
+                      <Send className="w-4 h-4" />
+                    </button>
+                  </form>
+                </div>
+              )}
+            </aside>
+          </>
         )}
       </div>
 
-      {/* Text-selection Highlight Popover */}
+      {/* Mobile Compact Bottom Reader Action Bar */}
+      <footer className="md:hidden bg-[var(--bg-header)] backdrop-blur-md border-t border-[var(--border-subtle)] px-2.5 pt-2 safe-pb flex items-center justify-between gap-1.5 shrink-0 z-30">
+        {/* Primary 4-Mode Switcher: 逐句 / 逐段 / 原文 / 译文 */}
+        <div className="flex items-center bg-[var(--bg-subtle)] p-0.5 rounded-xl border border-[var(--border-subtle)]">
+          {primaryModes.map((m) => {
+            const Icon = m.icon;
+            return (
+              <button
+                key={m.id}
+                onClick={() => setReaderMode(m.id)}
+                className={`px-2.5 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[10px] leading-none font-medium transition-all ${
+                  readerMode === m.id
+                    ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-xs'
+                    : 'text-[var(--ink-secondary)]'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{m.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Drawer Icon Triggers */}
+        <div className="flex items-center gap-0.5">
+          {drawerButtons.map((d) => {
+            const Icon = d.icon;
+            const active = drawerTab === d.id;
+            return (
+              <button
+                key={d.id}
+                onClick={() => setDrawerTab(active ? 'none' : d.id)}
+                className={`relative w-9 h-9 rounded-xl flex items-center justify-center transition-colors ${
+                  active ? 'bg-[var(--accent)] text-white' : 'sl-btn-ghost'
+                }`}
+                aria-label={d.label}
+              >
+                <Icon className="w-[17px] h-[17px]" />
+                {d.badge !== undefined && !active && (
+                  <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[var(--accent)]" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </footer>
+
+      {/* Text-selection Highlight Popover (Bottom floating card on mobile, clamped popover on desktop) */}
       {pendingHl && (
         <div
-          style={{ top: pendingHl.rect.top, left: pendingHl.rect.left }}
-          className="fixed z-50 w-72 bg-white border border-[#d6ccbc] rounded-xl shadow-xl p-3 space-y-2 text-xs"
+          style={
+            typeof window !== 'undefined' && window.innerWidth >= 640
+              ? { top: pendingHl.rect.top, left: pendingHl.rect.left }
+              : undefined
+          }
+          className="fixed z-50 bottom-16 left-3 right-3 sm:bottom-auto sm:right-auto sm:w-[304px] sl-popover rounded-2xl p-4 space-y-3 text-xs animate-slide-up"
         >
           <div className="flex items-center justify-between">
-            <span className="font-medium text-[#1f1d1a]">
+            <span className="font-semibold text-[var(--ink-primary)]">
               添加划线批注（{pendingHl.side === 'original' ? '原文' : '译文'}）
             </span>
-            <button onClick={() => setPendingHl(null)} className="text-[#8a8275]">
+            <button onClick={() => setPendingHl(null)} className="p-1 rounded-lg sl-btn-ghost">
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="text-[11px] text-[var(--ink-muted)] line-clamp-2 border-l-2 border-[var(--border-strong)] pl-2">
+            {pendingHl.quote}
+          </div>
+          <div className="flex items-center gap-2.5">
             {(['yellow', 'green', 'blue', 'pink'] as const).map((c) => (
               <button
                 key={c}
                 type="button"
                 onClick={() => setHlColor(c)}
-                className={`w-5 h-5 rounded-full hl-${c} border-2 ${hlColor === c ? 'border-[#1f1d1a]' : 'border-transparent'}`}
+                className={`w-6 h-6 rounded-full swatch-${c} border-2 transition-transform ${
+                  hlColor === c ? 'border-[var(--ink-primary)] scale-110' : 'border-transparent'
+                }`}
+                aria-label={`选择高亮颜色 ${c}`}
               />
             ))}
           </div>
@@ -1046,13 +2547,13 @@ export const BilingualReader: React.FC<Props> = ({
             value={hlNote}
             onChange={(e) => setHlNote(e.target.value)}
             placeholder="写下你的批注笔记（可选，支持 Markdown）..."
-            className="w-full p-2 border border-[#dfd8cb] rounded-lg text-xs"
+            className="w-full p-2.5 text-base sm:text-xs rounded-xl sl-input resize-none"
           />
-          <div className="flex justify-end gap-1.5">
-            <button onClick={() => setPendingHl(null)} className="px-2.5 py-1 rounded border border-[#dfd8cb]">
+          <div className="flex justify-end gap-2">
+            <button onClick={() => setPendingHl(null)} className="px-3 py-1.5 rounded-xl sl-btn-secondary font-medium">
               取消
             </button>
-            <button onClick={saveHighlight} className="px-3 py-1 rounded bg-[#2c357a] text-white font-medium">
+            <button onClick={saveHighlight} className="px-3.5 py-1.5 rounded-xl sl-btn-primary font-medium">
               保存划线
             </button>
           </div>

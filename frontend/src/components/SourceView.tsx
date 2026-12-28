@@ -1,15 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Download,
   FileText,
   Globe,
+  HardDrive,
   Languages,
   MessageSquare,
   Plus,
   RefreshCw,
+  Search,
   Settings,
   Sparkles,
   Star,
@@ -23,6 +27,7 @@ interface Props {
   sourceId: string;
   shelves: Shelf[];
   allTags: Tag[];
+  onBackToLibrary: () => void;
   onOpenEntry: (entryId: string) => void;
   onAskSourceRag: (source: Source) => void;
   onSourceDeleted: () => void;
@@ -30,10 +35,13 @@ interface Props {
   onRefreshSidebar: () => void;
 }
 
+type EntryStatusFilter = 'all' | 'fetched' | 'indexed' | 'done';
+
 export const SourceView: React.FC<Props> = ({
   sourceId,
   shelves,
   allTags,
+  onBackToLibrary,
   onOpenEntry,
   onAskSourceRag,
   onSourceDeleted,
@@ -48,6 +56,8 @@ export const SourceView: React.FC<Props> = ({
   const [sourceTags, setSourceTags] = useState<Tag[]>([]);
   const [tab, setTab] = useState<'entries' | 'terminology' | 'settings'>('entries');
   const [filter, setFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState<EntryStatusFilter>('all');
+  const [showActionsMenu, setShowActionsMenu] = useState(false);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState('');
 
@@ -107,7 +117,7 @@ export const SourceView: React.FC<Props> = ({
 
   const showToast = (msg: string) => {
     setNotice(msg);
-    setTimeout(() => setNotice(''), 4000);
+    setTimeout(() => setNotice(''), 4500);
   };
 
   const toggleBookmark = async () => {
@@ -119,13 +129,14 @@ export const SourceView: React.FC<Props> = ({
   };
 
   const triggerSync = async (mode: 'catalog' | 'full') => {
+    setShowActionsMenu(false);
     try {
       const res = await api.post<any>(`/api/sources/${sourceId}/sync?mode=${mode}`);
       if (res.mode === 'catalog') {
         showToast(`目录更新完成：发现 ${res.result.discovered} 篇，新增 ${res.result.added} 篇`);
         await load();
       } else {
-        showToast('已启动后台全量同步任务，可在左侧任务面板查看进度');
+        showToast('已启动后台全量同步任务，可在后台任务面板查看进度');
         onJobsChanged();
       }
     } catch (err: any) {
@@ -134,6 +145,7 @@ export const SourceView: React.FC<Props> = ({
   };
 
   const triggerBatch = async (kind: 'batch-translate' | 'batch-summary' | 'rebuild-embeddings', label: string) => {
+    setShowActionsMenu(false);
     try {
       await api.post(`/api/sources/${sourceId}/${kind}`);
       showToast(`已启动「${label}」后台任务`);
@@ -214,397 +226,598 @@ export const SourceView: React.FC<Props> = ({
     await load();
   };
 
+  const filteredEntries = useMemo(() => {
+    return entries.filter((e) => {
+      if (statusFilter === 'fetched' && e.status !== 'fetched') return false;
+      if (statusFilter === 'indexed' && e.status !== 'indexed') return false;
+      if (statusFilter === 'done' && e.read_status !== 'done') return false;
+      if (!filter.trim()) return true;
+      const q = filter.toLowerCase();
+      return e.title.toLowerCase().includes(q) || e.path.toLowerCase().includes(q);
+    });
+  }, [entries, filter, statusFilter]);
+
   if (loading || !source) {
-    return <div className="p-8 text-sm text-[#6d665c]">正在加载书源...</div>;
+    return (
+      <div className="h-full overflow-y-auto px-4 sm:px-6 lg:px-8 py-8">
+        <div className="max-w-5xl mx-auto space-y-5">
+          <div className="h-6 w-24 rounded-lg bg-[var(--bg-subtle)] animate-pulse" />
+          <div className="h-9 w-2/3 rounded-xl bg-[var(--bg-subtle)] animate-pulse" />
+          <div className="h-64 rounded-2xl bg-[var(--bg-subtle)] animate-pulse" />
+        </div>
+      </div>
+    );
   }
 
-  const filteredEntries = entries.filter(
-    (e) =>
-      !filter.trim() ||
-      e.title.toLowerCase().includes(filter.toLowerCase()) ||
-      e.path.toLowerCase().includes(filter.toLowerCase())
-  );
-
   const sameScopeShelves = shelves.filter((s) => s.scope === source.scope);
+  const fetchedCount = entries.filter((e) => e.status === 'fetched').length;
+  const doneCount = entries.filter((e) => e.read_status === 'done').length;
+  const isOnline = source.source_type === 'online';
 
   return (
-    <div className="h-full flex flex-col overflow-hidden">
-      <div className="px-6 py-5 bg-white border-b border-[#e6dfd3]">
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-              <span className="text-[11px] px-2 py-0.5 rounded-full font-medium bg-[#eef0fb] text-[#2c357a]">
+    <div className="h-full overflow-y-auto bg-[var(--bg-canvas)]">
+      {/* Top Hero Banner (scrolls naturally so mobile always has full reading room!) */}
+      <div className="bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] px-4 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-5">
+        <div className="max-w-5xl mx-auto space-y-4">
+          {/* Back + Metadata Badges */}
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <button
+              onClick={onBackToLibrary}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>返回书库</span>
+            </button>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[11px] px-2.5 py-0.5 rounded-full font-medium bg-[var(--accent-soft)] text-[var(--accent-text)]">
                 {source.scope === 'public' ? '公共书库' : '个人空间'}
               </span>
-              <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#f3efe8] text-[#5c564d]">
-                {source.source_type === 'online' ? `线上 · ${source.adapter_type}` : `线下 · ${source.adapter_type}`}
+              <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-[var(--bg-subtle)] text-[var(--ink-secondary)] inline-flex items-center gap-1">
+                {isOnline ? <Globe className="w-3 h-3" /> : <HardDrive className="w-3 h-3" />}
+                {isOnline ? `线上 · ${source.adapter_type}` : `线下 · ${source.adapter_type}`}
               </span>
-              {source.source_type === 'online' && (
-                <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">
-                  {source.sync_mode === 'full' ? '全量更新模式' : `按需增量更新 (TTL ${source.ttl_hours}h)`}
+              {isOnline && (
+                <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-[var(--status-success-bg)] text-[var(--status-success-ink)]">
+                  {source.sync_mode === 'full' ? '全量模式' : `按需增量 (TTL ${source.ttl_hours}h)`}
                 </span>
               )}
               {source.sync_interval_hours && (
-                <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 flex items-center gap-1">
-                  <Clock className="w-3 h-3" /> 每 {source.sync_interval_hours}h 自动更新
+                <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)] inline-flex items-center gap-1">
+                  <Clock className="w-3 h-3" /> 每 {source.sync_interval_hours}h
                 </span>
               )}
             </div>
-            <h1 className="text-xl font-semibold text-[#1f1d1a]">{source.title}</h1>
-            {source.root_url && (
-              <a
-                href={source.root_url}
-                target="_blank"
-                rel="noreferrer"
-                className="text-xs text-[#3b4cca] hover:underline flex items-center gap-1 mt-1"
-              >
-                <Globe className="w-3.5 h-3.5" /> {source.root_url}
-              </a>
-            )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
-            <button
-              onClick={toggleBookmark}
-              className={`px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition ${
-                isBookmarked
-                  ? 'bg-amber-50 border-amber-300 text-amber-800'
-                  : 'border-[#dfd8cb] text-[#5c564d] hover:bg-[#f3efe8]'
-              }`}
-            >
-              <Star className={`w-3.5 h-3.5 ${isBookmarked ? 'fill-amber-500 text-amber-500' : ''}`} />
-              {isBookmarked ? '已收藏' : '收藏'}
-            </button>
-            <button
-              onClick={() => onAskSourceRag(source)}
-              className="px-3 py-1.5 rounded-lg bg-[#2c357a] hover:bg-[#232b64] text-white text-xs font-medium flex items-center gap-1.5"
-            >
-              <MessageSquare className="w-3.5 h-3.5" /> 问答此书源
-            </button>
-          </div>
-        </div>
-
-        {/* Action Toolbar */}
-        <div className="flex flex-wrap items-center gap-2 mt-4">
-          {canManage && source.source_type === 'online' && (
-            <>
-              <button
-                onClick={() => triggerSync('catalog')}
-                className="px-2.5 py-1.5 rounded-lg border border-[#dfd8cb] hover:bg-[#f3efe8] text-xs flex items-center gap-1.5"
-              >
-                <RefreshCw className="w-3.5 h-3.5" /> 刷新目录索引
-              </button>
-              <button
-                onClick={() => triggerSync('full')}
-                className="px-2.5 py-1.5 rounded-lg border border-[#dfd8cb] hover:bg-[#f3efe8] text-xs flex items-center gap-1.5"
-              >
-                <RefreshCw className="w-3.5 h-3.5 text-[#3b4cca]" /> 立即全量更新
-              </button>
-            </>
-          )}
-          {canManage && source.source_type === 'offline' && (
-            <label className="px-2.5 py-1.5 rounded-lg border border-[#dfd8cb] hover:bg-[#f3efe8] text-xs flex items-center gap-1.5 cursor-pointer">
-              <Upload className="w-3.5 h-3.5" /> 重新上传增量更新
-              <input type="file" className="hidden" accept=".pdf,.md,.markdown,.txt,.zip,.tar.gz,.tgz" onChange={handleReupload} />
-            </label>
-          )}
-          {canManage && (
-            <>
-              <button
-                onClick={() => triggerBatch('batch-translate', '批量预翻译')}
-                className="px-2.5 py-1.5 rounded-lg border border-[#dfd8cb] hover:bg-[#f3efe8] text-xs flex items-center gap-1.5"
-              >
-                <Languages className="w-3.5 h-3.5" /> 批量预翻译
-              </button>
-              <button
-                onClick={() => triggerBatch('batch-summary', '批量生成摘要')}
-                className="px-2.5 py-1.5 rounded-lg border border-[#dfd8cb] hover:bg-[#f3efe8] text-xs flex items-center gap-1.5"
-              >
-                <Sparkles className="w-3.5 h-3.5" /> 批量摘要
-              </button>
-              <button
-                onClick={() => triggerBatch('rebuild-embeddings', '重建向量索引')}
-                className="px-2.5 py-1.5 rounded-lg border border-[#dfd8cb] hover:bg-[#f3efe8] text-xs"
-              >
-                重建向量索引
-              </button>
-            </>
-          )}
-          <a
-            href={`/api/transfer/export/markdown/source/${sourceId}?mode=bilingual`}
-            className="px-2.5 py-1.5 rounded-lg border border-[#dfd8cb] hover:bg-[#f3efe8] text-xs flex items-center gap-1.5"
-          >
-            <Download className="w-3.5 h-3.5" /> 导出双语 MD
-          </a>
-          <a
-            href={`/api/transfer/export/archive?export_scope=source&source_id=${sourceId}`}
-            className="px-2.5 py-1.5 rounded-lg border border-[#dfd8cb] hover:bg-[#f3efe8] text-xs flex items-center gap-1.5"
-          >
-            <Download className="w-3.5 h-3.5" /> 导出归档包
-          </a>
-        </div>
-
-        {/* Tags strip */}
-        {allTags.length > 0 && (
-          <div className="flex items-center gap-1.5 mt-3 flex-wrap">
-            <span className="text-[11px] text-[#7c7469]">标签：</span>
-            {allTags.map((t) => {
-              const active = sourceTags.some((st) => st.id === t.id);
-              return (
-                <button
-                  key={t.id}
-                  onClick={() => toggleSourceTag(t)}
-                  className={`text-[11px] px-2 py-0.5 rounded-full border transition ${
-                    active ? 'bg-[#2c357a] text-white border-[#2c357a]' : 'bg-white border-[#dfd8cb] text-[#5c564d] hover:bg-[#f3efe8]'
-                  }`}
+          {/* Title & Primary Actions */}
+          <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+            <div className="min-w-0 space-y-1.5">
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--ink-primary)] leading-snug">
+                {source.title}
+              </h1>
+              {source.root_url && (
+                <a
+                  href={source.root_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs text-[var(--accent-text)] hover:underline break-all"
                 >
-                  #{t.name}
+                  <Globe className="w-3.5 h-3.5 shrink-0" />
+                  <span>{source.root_url}</span>
+                </a>
+              )}
+              <div className="flex flex-wrap items-center gap-3 pt-1 text-xs text-[var(--ink-muted)] tabular-nums">
+                <span>
+                  共 <strong className="text-[var(--ink-primary)]">{entries.length}</strong> 篇条目
+                </span>
+                <span>·</span>
+                <span>
+                  已拉取 <strong className="text-[var(--ink-primary)]">{fetchedCount}</strong> 篇
+                </span>
+                {doneCount > 0 && (
+                  <>
+                    <span>·</span>
+                    <span>
+                      已读 <strong className="text-[var(--status-success-ink)]">{doneCount}</strong> 篇
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Clean Action Group */}
+            <div className="flex flex-wrap items-center gap-2 shrink-0 relative">
+              <button
+                onClick={() => onAskSourceRag(source)}
+                className="px-3.5 py-2 rounded-xl sl-btn-primary text-xs font-medium flex items-center gap-1.5 shadow-xs"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>问答此书源</span>
+              </button>
+
+              <button
+                onClick={toggleBookmark}
+                className={`px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                  isBookmarked
+                    ? 'bg-[var(--status-warn-bg)] border-[var(--status-warn-border)] text-[var(--status-warn-ink)]'
+                    : 'sl-btn-secondary'
+                }`}
+              >
+                <Star className={`w-3.5 h-3.5 ${isBookmarked ? 'fill-amber-400 text-amber-400' : ''}`} />
+                <span>{isBookmarked ? '已收藏' : '收藏'}</span>
+              </button>
+
+              {canManage && isOnline && (
+                <button
+                  onClick={() => triggerSync('catalog')}
+                  className="px-3 py-2 rounded-xl sl-btn-secondary text-xs font-medium flex items-center gap-1.5"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>刷新目录</span>
                 </button>
-              );
-            })}
-          </div>
-        )}
+              )}
 
-        {notice && (
-          <div className="mt-3 text-xs px-3 py-2 rounded-lg bg-[#eef0fb] text-[#2c357a] border border-[#cfd5f6]">
-            {notice}
-          </div>
-        )}
-        {source.sync_error && (
-          <div className="mt-3 text-xs px-3 py-2 rounded-lg bg-red-50 text-red-700 border border-red-200">
-            最近同步提示：{source.sync_error}
-          </div>
-        )}
+              {canManage && !isOnline && (
+                <label className="px-3 py-2 rounded-xl sl-btn-secondary text-xs font-medium flex items-center gap-1.5 cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>重新上传</span>
+                  <input
+                    type="file"
+                    className="hidden"
+                    accept=".pdf,.md,.markdown,.txt,.zip,.tar.gz,.tgz"
+                    onChange={handleReupload}
+                  />
+                </label>
+              )}
 
-        <div className="flex gap-5 mt-4 -mb-5 border-t border-[#f3efe8] pt-2">
+              {/* Grouped Secondary Operations Dropdown */}
+              <div className="relative">
+                <button
+                  onClick={() => setShowActionsMenu((v) => !v)}
+                  className="px-3 py-2 rounded-xl sl-btn-secondary text-xs font-medium flex items-center gap-1"
+                >
+                  <span>批量与导出</span>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </button>
+
+                {showActionsMenu && (
+                  <>
+                    <div className="fixed inset-0 z-30" onClick={() => setShowActionsMenu(false)} />
+                    <div className="absolute right-0 mt-2 z-40 w-52 sl-popover rounded-2xl p-1.5 space-y-0.5 text-xs animate-slide-up">
+                      {canManage && isOnline && (
+                        <button
+                          onClick={() => triggerSync('full')}
+                          className="w-full px-3 py-2 rounded-xl sl-btn-ghost flex items-center gap-2 text-left"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+                          <span>立即全量同步正文</span>
+                        </button>
+                      )}
+                      {canManage && (
+                        <>
+                          <button
+                            onClick={() => triggerBatch('batch-translate', '批量预翻译')}
+                            className="w-full px-3 py-2 rounded-xl sl-btn-ghost flex items-center gap-2 text-left"
+                          >
+                            <Languages className="w-3.5 h-3.5" />
+                            <span>批量预翻译</span>
+                          </button>
+                          <button
+                            onClick={() => triggerBatch('batch-summary', '批量生成摘要')}
+                            className="w-full px-3 py-2 rounded-xl sl-btn-ghost flex items-center gap-2 text-left"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>批量生成摘要</span>
+                          </button>
+                          <button
+                            onClick={() => triggerBatch('rebuild-embeddings', '重建向量索引')}
+                            className="w-full px-3 py-2 rounded-xl sl-btn-ghost flex items-center gap-2 text-left"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            <span>重建向量索引</span>
+                          </button>
+                          <div className="h-px bg-[var(--border-subtle)] my-1" />
+                        </>
+                      )}
+                      <a
+                        href={`/api/transfer/export/markdown/source/${sourceId}?mode=bilingual`}
+                        onClick={() => setShowActionsMenu(false)}
+                        className="w-full px-3 py-2 rounded-xl sl-btn-ghost flex items-center gap-2 text-left"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>导出双语 Markdown</span>
+                      </a>
+                      <a
+                        href={`/api/transfer/export/archive?export_scope=source&source_id=${sourceId}`}
+                        onClick={() => setShowActionsMenu(false)}
+                        className="w-full px-3 py-2 rounded-xl sl-btn-ghost flex items-center gap-2 text-left"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>导出完整归档包 (.zip)</span>
+                      </a>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Tags Strip */}
+          {allTags.length > 0 && (
+            <div className="flex items-center gap-1.5 flex-wrap pt-1">
+              <span className="text-[11px] text-[var(--ink-muted)] mr-0.5">标签：</span>
+              {allTags.map((t) => {
+                const active = sourceTags.some((st) => st.id === t.id);
+                return (
+                  <button
+                    key={t.id}
+                    onClick={() => toggleSourceTag(t)}
+                    className={`text-xs px-2.5 py-0.5 rounded-full border transition-colors ${
+                      active
+                        ? 'bg-[var(--accent)] text-white border-transparent'
+                        : 'bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
+                    }`}
+                  >
+                    #{t.name}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {notice && (
+            <div className="text-xs px-3.5 py-2.5 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)] border border-[var(--accent-border)]">
+              {notice}
+            </div>
+          )}
+          {source.sync_error && (
+            <div className="text-xs px-3.5 py-2.5 rounded-xl bg-[var(--status-danger-bg)] text-[var(--status-danger-ink)] border border-[var(--status-danger-border)]">
+              最近同步提示：{source.sync_error}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Sticky Sub-navigation Tabs */}
+      <div className="sticky top-0 z-20 bg-[var(--bg-header)] backdrop-blur-md border-b border-[var(--border-subtle)] px-4 sm:px-6 lg:px-8">
+        <div className="max-w-5xl mx-auto flex gap-6 overflow-x-auto">
           {[
             { id: 'entries', label: `条目目录 (${entries.length})`, icon: BookOpen },
             { id: 'terminology', label: `术语表 (${terms.length})`, icon: Languages },
             ...(canManage ? [{ id: 'settings', label: '书源设置', icon: Settings }] : []),
           ].map((t) => {
             const Icon = t.icon;
+            const active = tab === t.id;
             return (
               <button
                 key={t.id}
                 onClick={() => setTab(t.id as any)}
-                className={`pb-2.5 text-xs font-medium border-b-2 flex items-center gap-1.5 transition ${
-                  tab === t.id ? 'border-[#2c357a] text-[#2c357a]' : 'border-transparent text-[#6d665c] hover:text-[#1f1d1a]'
+                className={`py-3 text-[13px] font-medium border-b-2 flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                  active
+                    ? 'border-[var(--accent)] text-[var(--accent-text)]'
+                    : 'border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" /> {t.label}
+                <Icon className="w-4 h-4" />
+                <span>{t.label}</span>
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* Tab content */}
-      <div className="flex-1 overflow-y-auto p-6">
-        {tab === 'entries' && (
-          <div className="max-w-4xl">
-            <input
-              type="text"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder="过滤条目名称或路径..."
-              className="w-full mb-4 px-3.5 py-2 text-sm bg-white border border-[#dfd8cb] rounded-xl focus:outline-none focus:border-[#3b4cca]"
-            />
-            {filteredEntries.length === 0 ? (
-              <div className="text-center py-12 text-sm text-[#7c7469] bg-white rounded-xl border border-[#e6dfd3]">
-                暂无匹配条目。线上书源可点击上方「刷新目录索引」发现页面。
+      {/* Tab Stage */}
+      <div className="px-4 sm:px-6 lg:px-8 py-5 sm:py-6">
+        <div className="max-w-5xl mx-auto">
+          {tab === 'entries' && (
+            <div className="space-y-4">
+              {/* Filter Bar */}
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-[var(--ink-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={filter}
+                    onChange={(e) => setFilter(e.target.value)}
+                    placeholder="搜索条目名称或路径..."
+                    className="w-full pl-10 pr-4 py-2.5 text-base sm:text-sm rounded-xl sl-input"
+                  />
+                </div>
+                <div className="flex items-center gap-1.5 overflow-x-auto">
+                  {(
+                    [
+                      { id: 'all', label: '全部' },
+                      { id: 'fetched', label: '已拉取' },
+                      { id: 'indexed', label: '待抓取' },
+                      { id: 'done', label: '已读' },
+                    ] as { id: EntryStatusFilter; label: string }[]
+                  ).map((sf) => (
+                    <button
+                      key={sf.id}
+                      onClick={() => setStatusFilter(sf.id)}
+                      className={`px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition-colors ${
+                        statusFilter === sf.id
+                          ? 'bg-[var(--ink-primary)] text-[var(--bg-surface)]'
+                          : 'bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
+                      }`}
+                    >
+                      {sf.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-            ) : (
-              <div className="bg-white rounded-xl border border-[#e6dfd3] divide-y divide-[#f0eae0]">
-                {filteredEntries.map((ent) => (
-                  <button
-                    key={ent.id}
-                    onClick={() => onOpenEntry(ent.id)}
-                    className="w-full text-left px-4 py-3 hover:bg-[#faf7f1] transition flex items-center justify-between gap-4"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <FileText className="w-4 h-4 text-[#7c7469] shrink-0" />
-                        <span className="font-medium text-sm text-[#1f1d1a] truncate">{ent.title}</span>
-                        {ent.read_status === 'done' && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />}
-                        {Boolean(ent.is_bookmarked) && <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500 shrink-0" />}
-                      </div>
-                      <div className="text-[11px] text-[#8a8275] mt-0.5 truncate pl-6">{ent.path}</div>
-                    </div>
 
-                    <div className="flex items-center gap-2 shrink-0 text-[11px]">
-                      {ent.status === 'indexed' && (
-                        <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">
-                          待按需抓取
-                        </span>
-                      )}
-                      {ent.status === 'archived_offline' && (
-                        <span className="px-2 py-0.5 rounded-full bg-stone-100 text-stone-600 border border-stone-300">
-                          下线归档
-                        </span>
-                      )}
-                      {ent.status === 'fetched' && (
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">
-                          已拉取 · {ent.block_count} 块
-                          {ent.translated_block_count > 0 ? ` · 已译 ${ent.translated_block_count}` : ''}
-                        </span>
-                      )}
-                      {Boolean(ent.has_summary) && (
-                        <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700">摘要</span>
-                      )}
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {tab === 'terminology' && (
-          <div className="max-w-3xl space-y-4">
-            <p className="text-xs text-[#6d665c]">
-              术语表会在翻译该书源下所有条目时自动注入提示词，确保整套书的哲学、技术或古籍术语译法一致。
-            </p>
-            {canManage && (
-              <form onSubmit={handleAddTerm} className="bg-white p-4 rounded-xl border border-[#e6dfd3] grid grid-cols-12 gap-2">
-                <input
-                  value={srcTerm}
-                  onChange={(e) => setSrcTerm(e.target.value)}
-                  placeholder="原文术语（如 transcendental）"
-                  className="col-span-4 px-3 py-1.5 text-sm border border-[#dfd8cb] rounded-lg"
-                />
-                <input
-                  value={tgtTerm}
-                  onChange={(e) => setTgtTerm(e.target.value)}
-                  placeholder="标准译法（如 先验）"
-                  className="col-span-4 px-3 py-1.5 text-sm border border-[#dfd8cb] rounded-lg"
-                />
-                <input
-                  value={termNote}
-                  onChange={(e) => setTermNote(e.target.value)}
-                  placeholder="备注（选填）"
-                  className="col-span-3 px-3 py-1.5 text-sm border border-[#dfd8cb] rounded-lg"
-                />
-                <button
-                  type="submit"
-                  className="col-span-1 bg-[#2c357a] text-white rounded-lg flex items-center justify-center hover:bg-[#232b64]"
-                >
-                  <Plus className="w-4 h-4" />
-                </button>
-              </form>
-            )}
-            <div className="bg-white rounded-xl border border-[#e6dfd3] divide-y divide-[#f0eae0]">
-              {terms.length === 0 ? (
-                <div className="p-6 text-center text-xs text-[#7c7469]">暂无术语条目</div>
+              {filteredEntries.length === 0 ? (
+                <div className="sl-card rounded-2xl py-14 px-6 text-center space-y-2">
+                  <FileText className="w-8 h-8 text-[var(--ink-faint)] mx-auto" />
+                  <div className="text-sm font-medium text-[var(--ink-primary)]">暂无匹配条目</div>
+                  <p className="text-xs text-[var(--ink-muted)]">
+                    {entries.length === 0
+                      ? '线上书源可点击上方「刷新目录」抓取站点条目索引。'
+                      : '尝试清空搜索框或切换状态筛选。'}
+                  </p>
+                </div>
               ) : (
-                terms.map((t) => (
-                  <div key={t.id} className="px-4 py-2.5 flex items-center justify-between text-sm">
-                    <div>
-                      <span className="font-medium text-[#1f1d1a]">{t.source_term}</span>
-                      <span className="mx-2 text-[#9a9286]">→</span>
-                      <span className="text-[#2c357a] font-medium">{t.target_term}</span>
-                      {t.note && <span className="ml-2 text-xs text-[#7c7469]">({t.note})</span>}
-                    </div>
-                    {canManage && (
-                      <button onClick={() => handleDeleteTerm(t.id)} className="text-[#9a9286] hover:text-red-600 p-1">
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                ))
+                <div className="sl-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+                  {filteredEntries.map((ent) => (
+                    <button
+                      key={ent.id}
+                      onClick={() => onOpenEntry(ent.id)}
+                      className="w-full text-left px-4 sm:px-5 py-3.5 hover:bg-[var(--bg-hover)] transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 group"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <FileText className="w-4 h-4 text-[var(--ink-muted)] group-hover:text-[var(--accent-text)] shrink-0 transition-colors" />
+                          <span className="font-medium text-[15px] text-[var(--ink-primary)] group-hover:text-[var(--accent-text)] transition-colors line-clamp-2 sm:truncate">
+                            {ent.title}
+                          </span>
+                          {ent.read_status === 'done' && (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                          )}
+                          {Boolean(ent.is_bookmarked) && (
+                            <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400 shrink-0" />
+                          )}
+                        </div>
+                        <div className="text-xs text-[var(--ink-muted)] truncate pl-6">{ent.path}</div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 flex-wrap pl-6 sm:pl-0 shrink-0 text-[11px]">
+                        {ent.status === 'indexed' && (
+                          <span className="px-2.5 py-0.5 rounded-full bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)] border border-[var(--status-warn-border)] font-medium">
+                            待按需抓取
+                          </span>
+                        )}
+                        {ent.status === 'archived_offline' && (
+                          <span className="px-2.5 py-0.5 rounded-full bg-[var(--bg-subtle)] text-[var(--ink-secondary)] font-medium">
+                            下线归档
+                          </span>
+                        )}
+                        {ent.status === 'fetched' && (
+                          <span className="px-2.5 py-0.5 rounded-full bg-[var(--status-success-bg)] text-[var(--status-success-ink)] font-medium tabular-nums">
+                            {ent.block_count} 段
+                            {ent.translated_block_count > 0 ? ` · 已译 ${ent.translated_block_count}` : ''}
+                          </span>
+                        )}
+                        {Boolean(ent.has_summary) && (
+                          <span className="px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium">
+                            摘要
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
-          </div>
-        )}
+          )}
 
-        {tab === 'settings' && canManage && (
-          <form onSubmit={handleSaveSettings} className="max-w-2xl bg-white p-6 rounded-xl border border-[#e6dfd3] space-y-4 text-sm">
-            <div>
-              <label className="block text-xs font-medium text-[#5c564d] mb-1">书源标题</label>
-              <input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} className="w-full px-3 py-2 border border-[#dfd8cb] rounded-lg" />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-[#5c564d] mb-1">所属书架</label>
-                <select value={editShelfId} onChange={(e) => setEditShelfId(e.target.value)} className="w-full px-3 py-2 border border-[#dfd8cb] rounded-lg bg-white">
-                  {sameScopeShelves.map((s) => (
-                    <option key={s.id} value={s.id}>{s.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#5c564d] mb-1">语种策略</label>
-                <select value={editLang} onChange={(e) => setEditLang(e.target.value as any)} className="w-full px-3 py-2 border border-[#dfd8cb] rounded-lg bg-white">
-                  <option value="auto">自动检测</option>
-                  <option value="en">强制英文</option>
-                  <option value="classical_zh">强制文言文</option>
-                  <option value="modern_zh">仅现代中文（不译）</option>
-                </select>
-              </div>
-            </div>
-
-            {source.source_type === 'online' && (
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-[#5c564d] mb-1">更新方式</label>
-                  <select value={editSyncMode} onChange={(e) => setEditSyncMode(e.target.value as any)} className="w-full px-3 py-2 border border-[#dfd8cb] rounded-lg bg-white">
-                    <option value="on_demand">按需增量更新</option>
-                    <option value="full">全量更新</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#5c564d] mb-1">按需 TTL（小时）</label>
-                  <input type="number" min={0} value={editTtl} onChange={(e) => setEditTtl(Number(e.target.value))} className="w-full px-3 py-2 border border-[#dfd8cb] rounded-lg" />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#5c564d] mb-1">定时更新周期（小时）</label>
-                  <input type="number" min={1} value={editInterval} onChange={(e) => setEditInterval(e.target.value)} placeholder="留空仅手动" className="w-full px-3 py-2 border border-[#dfd8cb] rounded-lg" />
-                </div>
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-[#5c564d] mb-1">翻译风格</label>
-                <select value={editStyle} onChange={(e) => setEditStyle(e.target.value as any)} className="w-full px-3 py-2 border border-[#dfd8cb] rounded-lg bg-white">
-                  <option value="academic">学术哲学</option>
-                  <option value="technical">技术文档</option>
-                  <option value="classical">古籍白话</option>
-                  <option value="custom">自定义</option>
-                </select>
-              </div>
-              <div className="flex flex-col justify-end gap-2 pb-1">
-                <label className="flex items-center gap-2 text-xs">
-                  <input type="checkbox" checked={editKeepTerms} onChange={(e) => setEditKeepTerms(e.target.checked)} />
-                  括号保留原词术语
-                </label>
-                {source.source_type === 'online' && (
-                  <label className="flex items-center gap-2 text-xs">
-                    <input type="checkbox" checked={editPlaywright} onChange={(e) => setEditPlaywright(e.target.checked)} />
-                    启用 Playwright 渲染
-                  </label>
+          {tab === 'terminology' && (
+            <div className="max-w-3xl space-y-4">
+              <p className="text-sm text-[var(--ink-secondary)] leading-relaxed">
+                术语表会在翻译该书源下所有条目时自动注入提示词，确保整套书的哲学、技术或古籍术语译法高度一致。
+              </p>
+              {canManage && (
+                <form
+                  onSubmit={handleAddTerm}
+                  className="sl-card p-4 rounded-2xl grid grid-cols-1 sm:grid-cols-12 gap-2.5"
+                >
+                  <input
+                    value={srcTerm}
+                    onChange={(e) => setSrcTerm(e.target.value)}
+                    placeholder="原文术语（如 transcendental）"
+                    className="sm:col-span-4 px-3.5 py-2 text-base sm:text-sm rounded-xl sl-input"
+                  />
+                  <input
+                    value={tgtTerm}
+                    onChange={(e) => setTgtTerm(e.target.value)}
+                    placeholder="标准译法（如 先验）"
+                    className="sm:col-span-4 px-3.5 py-2 text-base sm:text-sm rounded-xl sl-input"
+                  />
+                  <input
+                    value={termNote}
+                    onChange={(e) => setTermNote(e.target.value)}
+                    placeholder="备注（选填）"
+                    className="sm:col-span-3 px-3.5 py-2 text-base sm:text-sm rounded-xl sl-input"
+                  />
+                  <button
+                    type="submit"
+                    className="sm:col-span-1 py-2.5 sm:py-2 rounded-xl sl-btn-primary flex items-center justify-center gap-1.5 text-sm font-medium"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span className="sm:hidden">添加术语</span>
+                  </button>
+                </form>
+              )}
+              <div className="sl-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+                {terms.length === 0 ? (
+                  <div className="p-10 text-center text-sm text-[var(--ink-muted)]">暂无术语条目</div>
+                ) : (
+                  terms.map((t) => (
+                    <div key={t.id} className="px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-sm">
+                      <div className="min-w-0 break-words">
+                        <span className="font-semibold text-[var(--ink-primary)]">{t.source_term}</span>
+                        <span className="mx-2 text-[var(--ink-faint)]">→</span>
+                        <span className="text-[var(--accent-text)] font-semibold">{t.target_term}</span>
+                        {t.note && <span className="ml-2 text-xs text-[var(--ink-muted)]">({t.note})</span>}
+                      </div>
+                      {canManage && (
+                        <button
+                          onClick={() => handleDeleteTerm(t.id)}
+                          className="p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-red-500 hover:bg-red-500/10 shrink-0 transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  ))
                 )}
               </div>
             </div>
+          )}
 
-            <div>
-              <label className="block text-xs font-medium text-[#5c564d] mb-1">自定义附加 Prompt</label>
-              <textarea rows={2} value={editPrompt} onChange={(e) => setEditPrompt(e.target.value)} className="w-full px-3 py-2 border border-[#dfd8cb] rounded-lg" />
-            </div>
+          {tab === 'settings' && canManage && (
+            <form onSubmit={handleSaveSettings} className="max-w-2xl sl-card p-5 sm:p-6 rounded-2xl space-y-5 text-sm">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-[var(--ink-secondary)]">书源标题</label>
+                <input
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl sl-input"
+                />
+              </div>
 
-            <div className="flex items-center justify-between pt-3 border-t border-[#f0eae0]">
-              <button
-                type="button"
-                onClick={handleDeleteSource}
-                className="px-3.5 py-2 rounded-lg text-xs text-red-600 border border-red-200 hover:bg-red-50 flex items-center gap-1.5"
-              >
-                <Trash2 className="w-3.5 h-3.5" /> 删除此书源
-              </button>
-              <button type="submit" className="px-5 py-2 rounded-lg bg-[#2c357a] hover:bg-[#232b64] text-white text-xs font-medium">
-                保存修改
-              </button>
-            </div>
-          </form>
-        )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-[var(--ink-secondary)]">所属书架</label>
+                  <select
+                    value={editShelfId}
+                    onChange={(e) => setEditShelfId(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl sl-input"
+                  >
+                    {sameScopeShelves.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-[var(--ink-secondary)]">语种策略</label>
+                  <select
+                    value={editLang}
+                    onChange={(e) => setEditLang(e.target.value as any)}
+                    className="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl sl-input"
+                  >
+                    <option value="auto">自动检测</option>
+                    <option value="en">强制英文</option>
+                    <option value="classical_zh">强制文言文</option>
+                    <option value="modern_zh">仅现代中文（不译）</option>
+                  </select>
+                </div>
+              </div>
+
+              {isOnline && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-[var(--ink-secondary)]">更新方式</label>
+                    <select
+                      value={editSyncMode}
+                      onChange={(e) => setEditSyncMode(e.target.value as any)}
+                      className="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl sl-input"
+                    >
+                      <option value="on_demand">按需增量更新</option>
+                      <option value="full">全量更新</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-[var(--ink-secondary)]">按需 TTL（小时）</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={editTtl}
+                      onChange={(e) => setEditTtl(Number(e.target.value))}
+                      className="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl sl-input"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-[var(--ink-secondary)]">定时周期（小时）</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={editInterval}
+                      onChange={(e) => setEditInterval(e.target.value)}
+                      placeholder="留空仅手动"
+                      className="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl sl-input"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-[var(--ink-secondary)]">翻译风格</label>
+                  <select
+                    value={editStyle}
+                    onChange={(e) => setEditStyle(e.target.value as any)}
+                    className="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl sl-input"
+                  >
+                    <option value="academic">学术哲学</option>
+                    <option value="technical">技术文档</option>
+                    <option value="classical">古籍白话</option>
+                    <option value="custom">自定义</option>
+                  </select>
+                </div>
+                <div className="flex flex-col justify-end gap-2.5 pb-1">
+                  <label className="flex items-center gap-2 text-xs text-[var(--ink-secondary)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editKeepTerms}
+                      onChange={(e) => setEditKeepTerms(e.target.checked)}
+                      className="rounded accent-indigo-600"
+                    />
+                    括号保留原词术语
+                  </label>
+                  {isOnline && (
+                    <label className="flex items-center gap-2 text-xs text-[var(--ink-secondary)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editPlaywright}
+                        onChange={(e) => setEditPlaywright(e.target.checked)}
+                        className="rounded accent-indigo-600"
+                      />
+                      启用 Playwright 渲染
+                    </label>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-[var(--ink-secondary)]">自定义附加 Prompt</label>
+                <textarea
+                  rows={3}
+                  value={editPrompt}
+                  onChange={(e) => setEditPrompt(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl sl-input"
+                />
+              </div>
+
+              <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-[var(--border-subtle)]">
+                <button
+                  type="button"
+                  onClick={handleDeleteSource}
+                  className="px-4 py-2.5 rounded-xl text-xs font-medium text-[var(--status-danger-ink)] bg-[var(--status-danger-bg)] border border-[var(--status-danger-border)] hover:opacity-85 flex items-center justify-center gap-1.5"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>删除此书源</span>
+                </button>
+                <button type="submit" className="px-6 py-2.5 rounded-xl sl-btn-primary text-sm font-medium">
+                  保存修改
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
       </div>
     </div>
   );

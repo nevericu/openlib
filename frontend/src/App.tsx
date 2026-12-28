@@ -2,20 +2,28 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Archive,
+  BookMarked,
   BookOpen,
   ChevronRight,
+  Folder,
   FolderPlus,
   FolderTree,
   Globe,
   HardDrive,
   LogOut,
+  Menu,
   MessageSquare,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Search,
   Settings,
   Star,
+  Sun,
   Tag as TagIcon,
   Trash2,
+  X,
 } from 'lucide-react';
 import { api } from './api/client';
 import { AuthPage } from './components/AuthPage';
@@ -26,19 +34,37 @@ import { SettingsView } from './components/SettingsView';
 import { SourceModal } from './components/SourceModal';
 import { SourceView } from './components/SourceView';
 import { TransferView } from './components/TransferView';
-import type { JobItem, Shelf, Source, Tag, User } from './types';
+import { usePreferences } from './hooks/usePreferences';
+import type { JobItem, SettingsState, Shelf, Source, Tag, User } from './types';
 
 type ActiveRoute =
   | { view: 'library'; shelfId?: string | null; scope?: 'public' | 'personal' | null }
   | { view: 'bookmarks' }
   | { view: 'source'; sourceId: string }
   | { view: 'reader'; entryId: string; blockId?: string | null }
-  | { view: 'search'; query?: string }
-  | { view: 'rag'; initialScope?: { scope_type: 'all' | 'shelf' | 'source' | 'entry'; scope_id?: string | null; title?: string } | null }
+  | { view: 'search'; query?: string; tagId?: string }
+  | {
+      view: 'rag';
+      initialScope?: { scope_type: 'all' | 'shelf' | 'source' | 'entry'; scope_id?: string | null; title?: string } | null;
+    }
   | { view: 'transfer' }
   | { view: 'settings' };
 
+type LibraryFilter = 'all' | 'public' | 'personal' | 'online' | 'offline';
+
+function formatHost(url: string | null | undefined): string {
+  if (!url) return '';
+  try {
+    const u = new URL(url);
+    return u.host + (u.pathname !== '/' ? u.pathname.replace(/\/$/, '') : '');
+  } catch {
+    return url;
+  }
+}
+
 export function App() {
+  const { prefs, updatePrefs, cycleTheme, hydrateFromServer, setSyncEnabled } = usePreferences();
+
   const [user, setUser] = useState<User | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
 
@@ -50,8 +76,12 @@ export function App() {
 
   const [route, setRoute] = useState<ActiveRoute>({ view: 'library' });
   const [quickSearch, setQuickSearch] = useState('');
+  const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>('all');
+  const [libraryQuery, setLibraryQuery] = useState('');
+
   const [showSourceModal, setShowSourceModal] = useState(false);
   const [showJobsModal, setShowJobsModal] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [toast, setToast] = useState('');
 
   // Create shelf inline modal
@@ -61,6 +91,11 @@ export function App() {
   const flash = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(''), 4500);
+  };
+
+  const navigate = (next: ActiveRoute) => {
+    setRoute(next);
+    setMobileNavOpen(false);
   };
 
   const refreshLibrary = async () => {
@@ -97,12 +132,20 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      setSyncEnabled(false);
+      return;
+    }
+    setSyncEnabled(true);
     refreshLibrary();
     refreshJobs();
+    api
+      .get<SettingsState>('/api/settings')
+      .then((s) => hydrateFromServer(s.reader_prefs))
+      .catch(() => {});
     const timer = setInterval(refreshJobs, 5000);
     return () => clearInterval(timer);
-  }, [user]);
+  }, [user, hydrateFromServer, setSyncEnabled]);
 
   useEffect(() => {
     if (user && route.view === 'bookmarks') {
@@ -113,6 +156,7 @@ export function App() {
   const handleLogout = async () => {
     await api.post('/api/auth/logout');
     setUser(null);
+    setMobileNavOpen(false);
     setRoute({ view: 'library' });
   };
 
@@ -127,6 +171,7 @@ export function App() {
     setNewShelfName('');
     setShelfDialog(null);
     await refreshLibrary();
+    flash('书架创建成功');
   };
 
   const handleDeleteShelf = async (sh: Shelf) => {
@@ -158,27 +203,29 @@ export function App() {
         <div key={sh.id}>
           <div
             style={{ paddingLeft: `${10 + depth * 14}px` }}
-            className={`group flex items-center justify-between pr-2 py-1.5 rounded-lg text-xs cursor-pointer transition ${
-              isSelected ? 'bg-[#eef0fb] text-[#2c357a] font-medium' : 'text-[#4b463e] hover:bg-[#f3efe8]'
+            className={`group flex items-center justify-between pr-2 py-2 lg:py-1.5 rounded-xl text-[13px] cursor-pointer transition-colors ${
+              isSelected
+                ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium'
+                : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
             }`}
-            onClick={() => setRoute({ view: 'library', shelfId: sh.id, scope })}
+            onClick={() => navigate({ view: 'library', shelfId: sh.id, scope })}
           >
-            <div className="flex items-center gap-1.5 min-w-0">
-              <ChevronRight className="w-3 h-3 text-[#9a9286] shrink-0" />
+            <div className="flex items-center gap-2 min-w-0">
+              <Folder className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-[var(--accent-text)]' : 'text-[var(--ink-muted)]'}`} />
               <span className="truncate">{sh.name}</span>
-              <span className="text-[10px] text-[#9a9286]">{sh.source_count || 0}</span>
+              <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">{sh.source_count || 0}</span>
             </div>
             {canEdit && (
-              <div className="hidden group-hover:flex items-center gap-1">
+              <div className="flex lg:hidden lg:group-hover:flex items-center gap-1 shrink-0">
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
                     setShelfDialog({ scope, parentId: sh.id });
                   }}
                   title="新建子书架"
-                  className="p-0.5 hover:text-[#2c357a]"
+                  className="p-1 rounded-md hover:bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--accent-text)]"
                 >
-                  <Plus className="w-3 h-3" />
+                  <Plus className="w-3.5 h-3.5" />
                 </button>
                 {!sh.is_default && (
                   <button
@@ -187,9 +234,9 @@ export function App() {
                       handleDeleteShelf(sh);
                     }}
                     title="删除书架"
-                    className="p-0.5 hover:text-red-600"
+                    className="p-1 rounded-md hover:bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-red-500"
                   >
-                    <Trash2 className="w-3 h-3" />
+                    <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 )}
               </div>
@@ -202,387 +249,731 @@ export function App() {
   };
 
   const displayedSources = useMemo(() => {
-    if (route.view !== 'library') return sources;
-    if (route.shelfId) {
-      // Collect descendant shelf IDs
-      const allowed = new Set<string>([route.shelfId]);
-      let added = true;
-      while (added) {
-        added = false;
-        for (const s of shelves) {
-          if (s.parent_id && allowed.has(s.parent_id) && !allowed.has(s.id)) {
-            allowed.add(s.id);
-            added = true;
+    let list = sources;
+    if (route.view === 'library') {
+      if (route.shelfId) {
+        const allowed = new Set<string>([route.shelfId]);
+        let added = true;
+        while (added) {
+          added = false;
+          for (const s of shelves) {
+            if (s.parent_id && allowed.has(s.parent_id) && !allowed.has(s.id)) {
+              allowed.add(s.id);
+              added = true;
+            }
           }
         }
+        list = list.filter((src) => src.shelf_id && allowed.has(src.shelf_id));
+      } else if (route.scope) {
+        list = list.filter((src) => src.scope === route.scope);
       }
-      return sources.filter((src) => src.shelf_id && allowed.has(src.shelf_id));
     }
-    if (route.scope) {
-      return sources.filter((src) => src.scope === route.scope);
+
+    if (libraryFilter === 'public') list = list.filter((s) => s.scope === 'public');
+    else if (libraryFilter === 'personal') list = list.filter((s) => s.scope === 'personal');
+    else if (libraryFilter === 'online') list = list.filter((s) => s.source_type === 'online');
+    else if (libraryFilter === 'offline') list = list.filter((s) => s.source_type === 'offline');
+
+    const q = libraryQuery.trim().toLowerCase();
+    if (q) {
+      list = list.filter(
+        (s) =>
+          s.title.toLowerCase().includes(q) ||
+          (s.root_url && s.root_url.toLowerCase().includes(q)) ||
+          (s.adapter_type && s.adapter_type.toLowerCase().includes(q))
+      );
     }
-    return sources;
-  }, [route, sources, shelves]);
+    return list;
+  }, [route, sources, shelves, libraryFilter, libraryQuery]);
+
+  const totalEntriesCount = useMemo(
+    () => displayedSources.reduce((acc, s) => acc + (s.entry_count || 0), 0),
+    [displayedSources]
+  );
 
   const activeJobCount = jobs.filter((j) => j.status === 'running' || j.status === 'queued').length;
 
+  const ThemeIcon = prefs.theme === 'dark' ? Moon : prefs.theme === 'sepia' ? BookMarked : Sun;
+  const themeLabel = prefs.theme === 'dark' ? '深色模式' : prefs.theme === 'sepia' ? '暖纸护眼' : '简白模式';
+
+  const currentPageTitle = useMemo(() => {
+    if (route.view === 'library') {
+      return route.shelfId ? shelves.find((s) => s.id === route.shelfId)?.name || '书架' : 'SmartLibrary';
+    }
+    if (route.view === 'bookmarks') return '我的收藏';
+    if (route.view === 'rag') return 'AI 知识问答';
+    if (route.view === 'search') return '混合检索';
+    if (route.view === 'transfer') return '导入与导出';
+    if (route.view === 'settings') return '设置';
+    if (route.view === 'source') return sources.find((s) => s.id === route.sourceId)?.title || '书源详情';
+    return 'SmartLibrary';
+  }, [route, shelves, sources]);
+
   if (!authChecked) {
-    return <div className="min-h-screen flex items-center justify-center text-sm text-[#6d665c]">正在初始化 SmartLibrary...</div>;
+    return (
+      <div className="min-h-dvh flex flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)] text-[var(--ink-muted)]">
+        <div className="w-11 h-11 rounded-2xl bg-[var(--accent)] text-white flex items-center justify-center shadow-md animate-pulse">
+          <BookOpen className="w-5 h-5" />
+        </div>
+        <span className="text-sm font-medium">正在初始化 SmartLibrary...</span>
+      </div>
+    );
   }
 
   if (!user) {
     return <AuthPage onAuthed={(u) => setUser(u)} />;
   }
 
-  return (
-    <div className="h-screen flex overflow-hidden bg-[#faf8f5] text-[#1f1d1a]">
-      {/* Left Navigation Sidebar */}
-      <aside className="w-64 border-r border-[#e6dfd3] bg-[#fdfcfa] flex flex-col shrink-0">
-        <div className="px-4 py-3.5 border-b border-[#eee8dc] flex items-center justify-between">
-          <button
-            onClick={() => setRoute({ view: 'library' })}
-            className="flex items-center gap-2 text-left"
-          >
-            <div className="w-8 h-8 rounded-lg bg-[#2c357a] text-white flex items-center justify-center">
-              <BookOpen className="w-4 h-4" />
-            </div>
-            <div>
-              <div className="text-sm font-semibold leading-tight">SmartLibrary</div>
-              <div className="text-[10px] text-[#7c7469]">
-                {user.username} · {user.role === 'admin' ? '管理员' : '成员'}
-              </div>
-            </div>
-          </button>
-          <button
-            onClick={() => setShowSourceModal(true)}
-            className="p-1.5 rounded-lg bg-[#2c357a] hover:bg-[#232b64] text-white"
-            title="添加线上或线下书源"
-          >
-            <Plus className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Quick Search */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            setRoute({ view: 'search', query: quickSearch });
-          }}
-          className="px-3 py-2.5 border-b border-[#f0eae0]"
+  const sidebarContent = (isMobileDrawer: boolean) => (
+    <div className="flex flex-col h-full bg-[var(--bg-sidebar)] text-[var(--ink-primary)]">
+      {/* Brand Header */}
+      <div className="px-4 py-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
+        <button
+          onClick={() => navigate({ view: 'library' })}
+          className="flex items-center gap-2.5 text-left min-w-0 group"
         >
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-[#8a8275] absolute left-2.5 top-2.5" />
-            <input
-              value={quickSearch}
-              onChange={(e) => setQuickSearch(e.target.value)}
-              placeholder="全文 / 语义检索..."
-              className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-[#f5f1e9] rounded-lg border border-transparent focus:border-[#3b4cca] focus:bg-white focus:outline-none"
-            />
+          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shadow-sm shrink-0">
+            <BookOpen className="w-4 h-4" />
           </div>
-        </form>
-
-        {/* Nav Scroll Area */}
-        <div className="flex-1 overflow-y-auto px-2.5 py-3 space-y-4">
-          <div className="space-y-0.5 text-xs">
-            {[
-              { id: 'library', label: '全部书源', icon: FolderTree, action: () => setRoute({ view: 'library' }) },
-              { id: 'bookmarks', label: '我的收藏', icon: Star, action: () => setRoute({ view: 'bookmarks' }) },
-              { id: 'rag', label: 'AI 知识问答 (RAG)', icon: MessageSquare, action: () => setRoute({ view: 'rag' }) },
-              { id: 'search', label: '混合检索', icon: Search, action: () => setRoute({ view: 'search', query: quickSearch }) },
-              { id: 'transfer', label: '导入与导出', icon: Archive, action: () => setRoute({ view: 'transfer' }) },
-            ].map((nav) => {
-              const Icon = nav.icon;
-              const active =
-                (nav.id === 'library' && route.view === 'library' && !route.shelfId && !route.scope) ||
-                (nav.id !== 'library' && route.view === nav.id);
-              return (
-                <button
-                  key={nav.id}
-                  onClick={nav.action}
-                  className={`w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2 transition ${
-                    active ? 'bg-[#eef0fb] text-[#2c357a] font-medium' : 'text-[#4b463e] hover:bg-[#f3efe8]'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" /> {nav.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Public Library Shelves */}
-          <div>
-            <div className="px-2 mb-1 flex items-center justify-between text-[11px] font-semibold text-[#7c7469] uppercase tracking-wider">
-              <span>公共书库</span>
-              {user.role === 'admin' && (
-                <button
-                  onClick={() => setShelfDialog({ scope: 'public', parentId: null })}
-                  title="新建公共书架"
-                  className="hover:text-[#2c357a]"
-                >
-                  <FolderPlus className="w-3.5 h-3.5" />
-                </button>
-              )}
+          <div className="min-w-0">
+            <div className="text-[14px] font-semibold tracking-tight leading-tight truncate">SmartLibrary</div>
+            <div className="text-[11px] text-[var(--ink-muted)] truncate mt-0.5">
+              {user.username} · {user.role === 'admin' ? '管理员' : '成员'}
             </div>
-            <div className="space-y-0.5">{renderShelfTree('public')}</div>
           </div>
+        </button>
 
-          {/* Personal Space Shelves */}
-          <div>
-            <div className="px-2 mb-1 flex items-center justify-between text-[11px] font-semibold text-[#7c7469] uppercase tracking-wider">
-              <span>个人空间</span>
+        <div className="flex items-center gap-1 shrink-0">
+          {!isMobileDrawer && (
+            <button
+              onClick={() => updatePrefs({ sidebarCollapsed: true })}
+              className="p-1.5 rounded-lg sl-btn-ghost"
+              title="收起侧边栏"
+            >
+              <PanelLeftClose className="w-4 h-4" />
+            </button>
+          )}
+          {isMobileDrawer ? (
+            <button
+              onClick={() => setMobileNavOpen(false)}
+              className="p-1.5 rounded-lg sl-btn-ghost"
+              aria-label="关闭菜单"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          ) : (
+            <button
+              onClick={() => setShowSourceModal(true)}
+              className="p-1.5 rounded-lg sl-btn-primary shadow-xs"
+              title="添加线上或线下书源"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Quick Search */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          navigate({ view: 'search', query: quickSearch });
+        }}
+        className="px-3 py-3 border-b border-[var(--border-subtle)] shrink-0"
+      >
+        <div className="relative">
+          <Search className="w-4 h-4 text-[var(--ink-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            value={quickSearch}
+            onChange={(e) => setQuickSearch(e.target.value)}
+            placeholder="全文 / 语义检索..."
+            className="w-full pl-9 pr-3 py-2 text-base sm:text-[13px] rounded-xl sl-input bg-[var(--bg-surface)]"
+          />
+        </div>
+      </form>
+
+      {/* Scrollable Navigation */}
+      <div className="flex-1 overflow-y-auto px-2.5 py-3 space-y-5">
+        <nav className="space-y-0.5">
+          {[
+            { id: 'library', label: '全部书源', icon: FolderTree, action: () => navigate({ view: 'library' }) },
+            { id: 'bookmarks', label: '我的收藏', icon: Star, action: () => navigate({ view: 'bookmarks' }) },
+            { id: 'rag', label: 'AI 知识问答', icon: MessageSquare, action: () => navigate({ view: 'rag' }) },
+            { id: 'search', label: '混合检索', icon: Search, action: () => navigate({ view: 'search', query: quickSearch }) },
+            { id: 'transfer', label: '导入与导出', icon: Archive, action: () => navigate({ view: 'transfer' }) },
+          ].map((nav) => {
+            const Icon = nav.icon;
+            const active =
+              (nav.id === 'library' && route.view === 'library' && !route.shelfId && !route.scope) ||
+              (nav.id !== 'library' && route.view === nav.id);
+            return (
               <button
-                onClick={() => setShelfDialog({ scope: 'personal', parentId: null })}
-                title="新建个人书架"
-                className="hover:text-[#2c357a]"
+                key={nav.id}
+                onClick={nav.action}
+                className={`w-full px-3 py-2 lg:py-2 rounded-xl flex items-center gap-2.5 text-[13.5px] transition-colors ${
+                  active
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium'
+                    : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{nav.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Public Library Shelves */}
+        <div>
+          <div className="px-2.5 mb-1.5 flex items-center justify-between text-[11px] font-semibold text-[var(--ink-muted)] uppercase tracking-wider">
+            <span>公共书库</span>
+            {user.role === 'admin' && (
+              <button
+                onClick={() => setShelfDialog({ scope: 'public', parentId: null })}
+                title="新建公共书架"
+                className="p-1 rounded-md hover:bg-[var(--bg-hover)] hover:text-[var(--accent-text)] transition-colors"
               >
                 <FolderPlus className="w-3.5 h-3.5" />
               </button>
-            </div>
-            <div className="space-y-0.5">{renderShelfTree('personal')}</div>
+            )}
           </div>
+          <div className="space-y-0.5">{renderShelfTree('public')}</div>
+        </div>
 
-          {/* Personal Tags */}
-          {tags.length > 0 && (
-            <div>
-              <div className="px-2 mb-1 text-[11px] font-semibold text-[#7c7469] uppercase tracking-wider">我的标签</div>
-              <div className="px-2 flex flex-wrap gap-1">
-                {tags.map((t) => (
+        {/* Personal Space Shelves */}
+        <div>
+          <div className="px-2.5 mb-1.5 flex items-center justify-between text-[11px] font-semibold text-[var(--ink-muted)] uppercase tracking-wider">
+            <span>个人空间</span>
+            <button
+              onClick={() => setShelfDialog({ scope: 'personal', parentId: null })}
+              title="新建个人书架"
+              className="p-1 rounded-md hover:bg-[var(--bg-hover)] hover:text-[var(--accent-text)] transition-colors"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="space-y-0.5">{renderShelfTree('personal')}</div>
+        </div>
+
+        {/* Personal Tags */}
+        {tags.length > 0 && (
+          <div>
+            <div className="px-2.5 mb-1.5 text-[11px] font-semibold text-[var(--ink-muted)] uppercase tracking-wider">
+              我的标签
+            </div>
+            <div className="px-2 flex flex-wrap gap-1.5">
+              {tags.map((t) => (
+                <button
+                  key={t.id}
+                  onClick={() => navigate({ view: 'search', query: '', tagId: t.id })}
+                  className="text-xs px-2.5 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--accent-border)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] flex items-center gap-1.5 transition-colors"
+                >
+                  <TagIcon className="w-3 h-3" style={{ color: t.color }} />
+                  <span>{t.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Footer Controls */}
+      <div className="p-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-1 shrink-0 safe-pb">
+        <button
+          onClick={() => {
+            setShowJobsModal(true);
+            setMobileNavOpen(false);
+          }}
+          className="flex-1 px-2.5 py-2 rounded-xl sl-btn-ghost flex items-center gap-2 text-xs font-medium min-w-0"
+        >
+          <Activity className={`w-4 h-4 shrink-0 ${activeJobCount > 0 ? 'text-[var(--accent-text)] animate-pulse' : ''}`} />
+          <span className="truncate">后台任务</span>
+          {activeJobCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full bg-[var(--accent)] text-white text-[10px] font-semibold leading-none">
+              {activeJobCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          onClick={cycleTheme}
+          className="p-2 rounded-xl sl-btn-ghost"
+          title={`切换主题（当前：${themeLabel}）`}
+        >
+          <ThemeIcon className="w-4 h-4" />
+        </button>
+
+        <button
+          onClick={() => navigate({ view: 'settings' })}
+          className={`p-2 rounded-xl transition-colors ${
+            route.view === 'settings'
+              ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+              : 'sl-btn-ghost'
+          }`}
+          title="系统与个人设置"
+        >
+          <Settings className="w-4 h-4" />
+        </button>
+
+        <button
+          onClick={handleLogout}
+          className="p-2 rounded-xl text-[var(--ink-secondary)] hover:bg-red-500/10 hover:text-red-500 transition-colors"
+          title="退出登录"
+        >
+          <LogOut className="w-4 h-4" />
+        </button>
+      </div>
+    </div>
+  );
+
+  const isReaderView = route.view === 'reader';
+
+  return (
+    <div className="h-dvh flex overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+      {/* Desktop Left Sidebar */}
+      {!prefs.sidebarCollapsed && (
+        <aside className="hidden lg:flex w-64 xl:w-[272px] border-r border-[var(--border-subtle)] flex-col shrink-0">
+          {sidebarContent(false)}
+        </aside>
+      )}
+
+      {/* Mobile Slide-over Navigation Drawer */}
+      {mobileNavOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-black/45 backdrop-blur-[2px] animate-fade-in"
+            onClick={() => setMobileNavOpen(false)}
+          />
+          <aside className="relative z-10 w-[82vw] max-w-[300px] h-full shadow-2xl border-r border-[var(--border-subtle)] animate-slide-in-left">
+            {sidebarContent(true)}
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content Column */}
+      <div className="flex-1 flex flex-col min-w-0 overflow-hidden relative">
+        {/* Mobile Top App Bar (hidden inside immersive BilingualReader) */}
+        {!isReaderView && (
+          <header className="lg:hidden sticky top-0 z-30 px-3 py-2.5 bg-[var(--bg-header)] backdrop-blur-md border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0 safe-pt">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                onClick={() => setMobileNavOpen(true)}
+                className="w-9 h-9 rounded-xl sl-btn-ghost flex items-center justify-center shrink-0"
+                aria-label="打开导航菜单"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+              <div className="min-w-0">
+                <h1 className="text-[15px] font-semibold tracking-tight truncate">{currentPageTitle}</h1>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {activeJobCount > 0 && (
+                <button
+                  onClick={() => setShowJobsModal(true)}
+                  className="h-9 px-2.5 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)] text-xs font-medium flex items-center gap-1"
+                >
+                  <Activity className="w-3.5 h-3.5 animate-pulse" />
+                  <span>{activeJobCount}</span>
+                </button>
+              )}
+              <button
+                onClick={cycleTheme}
+                className="w-9 h-9 rounded-xl sl-btn-ghost flex items-center justify-center"
+                title={`切换主题（当前：${themeLabel}）`}
+              >
+                <ThemeIcon className="w-[18px] h-[18px]" />
+              </button>
+              <button
+                onClick={() => setShowSourceModal(true)}
+                className="h-9 px-3 rounded-xl sl-btn-primary text-xs font-medium flex items-center gap-1 shadow-xs"
+              >
+                <Plus className="w-4 h-4" />
+                <span>添加</span>
+              </button>
+            </div>
+          </header>
+        )}
+
+        {/* Desktop Reopen Sidebar Floating Trigger (for non-reader views when collapsed) */}
+        {prefs.sidebarCollapsed && !isReaderView && (
+          <div className="hidden lg:flex items-center gap-2 px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-header)] backdrop-blur-md shrink-0">
+            <button
+              onClick={() => updatePrefs({ sidebarCollapsed: false })}
+              className="px-2.5 py-1.5 rounded-lg sl-btn-ghost text-xs font-medium flex items-center gap-1.5"
+              title="展开侧边栏"
+            >
+              <PanelLeftOpen className="w-4 h-4" />
+              <span>展开侧边栏</span>
+            </button>
+            <span className="text-xs text-[var(--ink-faint)]">/</span>
+            <span className="text-xs font-medium text-[var(--ink-secondary)] truncate">{currentPageTitle}</span>
+          </div>
+        )}
+
+        {/* Toast Notification */}
+        {toast && (
+          <div className="fixed bottom-20 lg:bottom-6 right-4 left-4 sm:left-auto sm:right-6 z-50 flex justify-center sm:justify-end pointer-events-none">
+            <div className="pointer-events-auto bg-[var(--ink-primary)] text-[var(--bg-surface)] text-xs sm:text-[13px] font-medium px-4 py-3 rounded-2xl shadow-xl max-w-md animate-slide-up">
+              {toast}
+            </div>
+          </div>
+        )}
+
+        {/* Active Stage */}
+        <main className="flex-1 overflow-hidden relative flex flex-col">
+          {route.view === 'library' && (
+            <div className="h-full overflow-y-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7">
+              <div className="max-w-6xl mx-auto space-y-6">
+                {/* Editorial Page Header */}
+                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight text-[var(--ink-primary)]">
+                        {route.shelfId
+                          ? shelves.find((s) => s.id === route.shelfId)?.name || '书架'
+                          : '我的智能书库'}
+                      </h1>
+                      <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-[var(--bg-subtle)] text-[var(--ink-secondary)] tabular-nums">
+                        {displayedSources.length} 个书源 · {totalEntriesCount} 篇条目
+                      </span>
+                    </div>
+                    <p className="text-sm text-[var(--ink-secondary)] leading-relaxed max-w-2xl">
+                      收录线上学术与技术文档站及本地 PDF / Markdown / 古籍，自动构建中英与古今白话对照阅读体验。
+                    </p>
+                  </div>
                   <button
-                    key={t.id}
-                    onClick={() => setRoute({ view: 'search', query: '' })}
-                    className="text-[11px] px-2 py-0.5 rounded-full bg-[#f3efe8] hover:bg-[#e7e0d2] text-[#4b463e] flex items-center gap-1"
+                    onClick={() => setShowSourceModal(true)}
+                    className="hidden sm:inline-flex px-4 py-2.5 rounded-xl sl-btn-primary text-sm font-medium items-center gap-2 shadow-sm shrink-0"
                   >
-                    <TagIcon className="w-2.5 h-2.5" style={{ color: t.color }} /> {t.name}
+                    <Plus className="w-4 h-4" />
+                    <span>添加书源 / 上传文档</span>
                   </button>
-                ))}
+                </div>
+
+                {/* Filter & Inline Search Strip */}
+                {sources.length > 0 && (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 -mx-1 px-1">
+                      {(
+                        [
+                          { id: 'all', label: '全部' },
+                          { id: 'public', label: '公共书库' },
+                          { id: 'personal', label: '个人空间' },
+                          { id: 'online', label: '线上同步' },
+                          { id: 'offline', label: '线下文档' },
+                        ] as { id: LibraryFilter; label: string }[]
+                      ).map((f) => (
+                        <button
+                          key={f.id}
+                          onClick={() => setLibraryFilter(f.id)}
+                          className={`px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition-colors ${
+                            libraryFilter === f.id
+                              ? 'bg-[var(--ink-primary)] text-[var(--bg-surface)]'
+                              : 'bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="relative sm:w-64">
+                      <Search className="w-3.5 h-3.5 text-[var(--ink-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        value={libraryQuery}
+                        onChange={(e) => setLibraryQuery(e.target.value)}
+                        placeholder="快速筛选当前书源..."
+                        className="w-full pl-8 pr-3 py-1.5 text-base sm:text-xs rounded-xl sl-input"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Source Cards Grid */}
+                {displayedSources.length === 0 ? (
+                  <div className="sl-card rounded-3xl p-10 sm:p-14 text-center space-y-4">
+                    <div className="w-14 h-14 rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-text)] flex items-center justify-center mx-auto">
+                      <BookOpen className="w-7 h-7" />
+                    </div>
+                    <div className="space-y-1.5">
+                      <div className="text-base font-semibold text-[var(--ink-primary)]">
+                        {sources.length === 0 ? '书库还是空的' : '没有符合筛选条件的书源'}
+                      </div>
+                      <p className="text-sm text-[var(--ink-secondary)] max-w-md mx-auto leading-relaxed">
+                        {sources.length === 0
+                          ? '添加斯坦福哲学百科全书、Read the Docs、项目官方文档等线上站点，或直接上传本地 PDF、Markdown、TXT 与压缩包。'
+                          : '试试切换上方筛选分类或清空搜索关键词。'}
+                      </p>
+                    </div>
+                    {sources.length === 0 ? (
+                      <button
+                        onClick={() => setShowSourceModal(true)}
+                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl sl-btn-primary text-sm font-medium shadow-sm"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>立即添加第一个书源</span>
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => {
+                          setLibraryFilter('all');
+                          setLibraryQuery('');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl sl-btn-secondary text-xs font-medium"
+                      >
+                        重置筛选条件
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-5">
+                    {displayedSources.map((src) => {
+                      const entryTotal = src.entry_count || 0;
+                      const fetchedTotal = src.fetched_count || 0;
+                      const pct = entryTotal > 0 ? Math.min(100, Math.round((fetchedTotal / entryTotal) * 100)) : 0;
+                      const isOnline = src.source_type === 'online';
+
+                      return (
+                        <article
+                          key={src.id}
+                          onClick={() => navigate({ view: 'source', sourceId: src.id })}
+                          className="sl-card-interactive rounded-2xl p-5 cursor-pointer flex flex-col justify-between gap-4 group"
+                        >
+                          <div className="space-y-3">
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div
+                                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                                    isOnline
+                                      ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                                      : 'bg-[var(--status-success-bg)] text-[var(--status-success-ink)]'
+                                  }`}
+                                >
+                                  {isOnline ? <Globe className="w-5 h-5" /> : <HardDrive className="w-5 h-5" />}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                  <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
+                                    {src.scope === 'public' ? '公共' : '私有'}
+                                  </span>
+                                  <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-[var(--bg-subtle)] text-[var(--ink-muted)] uppercase tracking-wide">
+                                    {src.adapter_type}
+                                  </span>
+                                </div>
+                              </div>
+                              {Boolean(src.is_bookmarked) && (
+                                <Star className="w-4 h-4 fill-amber-400 text-amber-400 shrink-0 mt-0.5" />
+                              )}
+                            </div>
+
+                            <div>
+                              <h3 className="font-semibold text-[16px] leading-snug text-[var(--ink-primary)] group-hover:text-[var(--accent-text)] transition-colors line-clamp-2">
+                                {src.title}
+                              </h3>
+                              {src.root_url && (
+                                <div className="text-xs text-[var(--ink-muted)] truncate mt-1.5">
+                                  {formatHost(src.root_url)}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="space-y-2 pt-3 border-t border-[var(--border-subtle)]">
+                            {entryTotal > 0 && (
+                              <div className="w-full h-1.5 bg-[var(--bg-subtle)] rounded-full overflow-hidden">
+                                <div
+                                  className="h-full rounded-full transition-all duration-300"
+                                  style={{
+                                    width: `${Math.max(pct, fetchedTotal > 0 ? 4 : 0)}%`,
+                                    backgroundColor: isOnline ? 'var(--accent)' : 'var(--status-success-ink)',
+                                  }}
+                                />
+                              </div>
+                            )}
+                            <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
+                              <span className="tabular-nums">
+                                <strong className="font-semibold text-[var(--ink-secondary)]">{entryTotal}</strong> 篇条目
+                                {entryTotal > 0 && ` · 已拉取 ${fetchedTotal}`}
+                              </span>
+                              <span className="font-medium text-[11px] px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
+                                {isOnline ? (src.sync_mode === 'full' ? '全量同步' : '按需同步') : '线下文档'}
+                              </span>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           )}
-        </div>
 
-        {/* Footer Controls */}
-        <div className="p-2.5 border-t border-[#eee8dc] flex items-center justify-between gap-1 text-xs">
-          <button
-            onClick={() => setShowJobsModal(true)}
-            className="flex-1 px-2.5 py-1.5 rounded-lg hover:bg-[#f3efe8] flex items-center gap-1.5 text-[#5c564d]"
-          >
-            <Activity className={`w-3.5 h-3.5 ${activeJobCount > 0 ? 'text-[#3b4cca] animate-pulse' : ''}`} />
-            后台任务 {activeJobCount > 0 && <span className="px-1.5 rounded-full bg-[#2c357a] text-white text-[10px]">{activeJobCount}</span>}
-          </button>
-          <button
-            onClick={() => setRoute({ view: 'settings' })}
-            className={`p-1.5 rounded-lg ${route.view === 'settings' ? 'bg-[#eef0fb] text-[#2c357a]' : 'hover:bg-[#f3efe8] text-[#5c564d]'}`}
-            title="设置"
-          >
-            <Settings className="w-4 h-4" />
-          </button>
-          <button
-            onClick={handleLogout}
-            className="p-1.5 rounded-lg hover:bg-red-50 text-[#5c564d] hover:text-red-600"
-            title="退出登录"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
-        </div>
-      </aside>
-
-      {/* Main Content Stage */}
-      <main className="flex-1 overflow-hidden relative flex flex-col">
-        {toast && (
-          <div className="fixed bottom-5 right-5 z-50 bg-[#1f1d1a] text-white text-xs px-4 py-2.5 rounded-xl shadow-lg">
-            {toast}
-          </div>
-        )}
-
-        {route.view === 'library' && (
-          <div className="h-full overflow-y-auto p-6">
-            <div className="max-w-6xl mx-auto space-y-5">
-              <div className="flex items-center justify-between flex-wrap gap-3">
+          {route.view === 'bookmarks' && (
+            <div className="h-full overflow-y-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7">
+              <div className="max-w-4xl mx-auto space-y-7">
                 <div>
-                  <h1 className="text-xl font-semibold text-[#1f1d1a]">
-                    {route.shelfId
-                      ? shelves.find((s) => s.id === route.shelfId)?.name || '书架'
-                      : '我的双语智能书库'}
-                  </h1>
-                  <p className="text-xs text-[#6d665c] mt-0.5">
-                    支持线上文档站（SEP、Read the Docs、官方文档）与线下 PDF / MD / TXT / 压缩包，英/文言文自动对照白话翻译
-                  </p>
+                  <h1 className="text-2xl font-bold tracking-tight text-[var(--ink-primary)]">我的收藏</h1>
+                  <p className="text-sm text-[var(--ink-secondary)] mt-1">快速回到常读的经典书源与重点条目。</p>
                 </div>
-                <button
-                  onClick={() => setShowSourceModal(true)}
-                  className="px-4 py-2 rounded-xl bg-[#2c357a] hover:bg-[#232b64] text-white text-xs font-medium flex items-center gap-1.5"
-                >
-                  <Plus className="w-4 h-4" /> 添加书源 / 上传文档
-                </button>
-              </div>
 
-              {displayedSources.length === 0 ? (
-                <div className="bg-white border border-[#e6dfd3] rounded-2xl p-12 text-center space-y-3">
-                  <BookOpen className="w-10 h-10 text-[#b4aa9a] mx-auto" />
-                  <div className="text-sm font-medium text-[#1f1d1a]">当前书架还没有书源</div>
-                  <p className="text-xs text-[#7c7469] max-w-md mx-auto">
-                    你可以添加斯坦福哲学百科全书、Read the Docs / 项目官方文档等线上站点，或直接上传本地 PDF、Markdown、TXT 及压缩包。
-                  </p>
-                  <button
-                    onClick={() => setShowSourceModal(true)}
-                    className="px-4 py-2 rounded-xl bg-[#2c357a] text-white text-xs font-medium"
-                  >
-                    立即添加第一个书源
-                  </button>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {displayedSources.map((src) => (
-                    <div
-                      key={src.id}
-                      onClick={() => setRoute({ view: 'source', sourceId: src.id })}
-                      className="bg-white border border-[#e6dfd3] hover:border-[#3b4cca] rounded-2xl p-4 cursor-pointer transition flex flex-col justify-between gap-3 shadow-2xs"
-                    >
-                      <div>
-                        <div className="flex items-center justify-between gap-2 mb-2">
-                          <div className="flex items-center gap-1.5">
-                            {src.source_type === 'online' ? (
-                              <Globe className="w-3.5 h-3.5 text-[#3b4cca]" />
-                            ) : (
-                              <HardDrive className="w-3.5 h-3.5 text-emerald-700" />
-                            )}
-                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#f3efe8] text-[#5c564d]">
-                              {src.scope === 'public' ? '公共' : '私有'} · {src.adapter_type}
-                            </span>
+                <section className="space-y-2.5">
+                  <h2 className="text-xs font-semibold text-[var(--ink-muted)] uppercase tracking-wider px-1">
+                    收藏的书源 ({bookmarks.sources.length})
+                  </h2>
+                  <div className="sl-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+                    {bookmarks.sources.length === 0 ? (
+                      <div className="p-8 text-center text-sm text-[var(--ink-muted)]">暂无收藏书源</div>
+                    ) : (
+                      bookmarks.sources.map((s) => (
+                        <button
+                          key={s.id}
+                          onClick={() => navigate({ view: 'source', sourceId: s.id })}
+                          className="w-full text-left px-4 sm:px-5 py-3.5 hover:bg-[var(--bg-hover)] transition-colors flex items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <Star className="w-4 h-4 fill-amber-400 text-amber-400 shrink-0" />
+                            <span className="font-medium text-[15px] text-[var(--ink-primary)] truncate">{s.title}</span>
                           </div>
-                          {Boolean(src.is_bookmarked) && <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" />}
-                        </div>
-                        <h3 className="font-semibold text-sm text-[#1f1d1a] line-clamp-2">{src.title}</h3>
-                        {src.root_url && (
-                          <div className="text-[11px] text-[#8a8275] truncate mt-1">{src.root_url}</div>
-                        )}
-                      </div>
-                      <div className="flex items-center justify-between text-[11px] text-[#7c7469] pt-2 border-t border-[#f3efe8]">
-                        <span>
-                          {src.entry_count || 0} 篇条目（已拉取 {src.fetched_count || 0}）
-                        </span>
-                        <span>{src.source_type === 'online' ? (src.sync_mode === 'full' ? '全量同步' : '按需同步') : '线下文档'}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-xs px-2.5 py-0.5 rounded-full bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
+                              {s.scope === 'public' ? '公共书库' : '个人空间'}
+                            </span>
+                            <ChevronRight className="w-4 h-4 text-[var(--ink-faint)]" />
+                          </div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </section>
+
+                <section className="space-y-2.5">
+                  <h2 className="text-xs font-semibold text-[var(--ink-muted)] uppercase tracking-wider px-1">
+                    收藏的条目 ({bookmarks.entries.length})
+                  </h2>
+                  <div className="sl-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+                    {bookmarks.entries.length === 0 ? (
+                      <div className="p-8 text-center text-sm text-[var(--ink-muted)]">暂无收藏条目</div>
+                    ) : (
+                      bookmarks.entries.map((e) => (
+                        <button
+                          key={e.id}
+                          onClick={() => navigate({ view: 'reader', entryId: e.id })}
+                          className="w-full text-left px-4 sm:px-5 py-3.5 hover:bg-[var(--bg-hover)] transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-4"
+                        >
+                          <span className="font-medium text-[15px] text-[var(--ink-primary)] line-clamp-1">{e.title}</span>
+                          <span className="text-xs text-[var(--ink-muted)] shrink-0 truncate">{e.source_title}</span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </section>
+              </div>
             </div>
-          </div>
+          )}
+
+          {route.view === 'source' && (
+            <SourceView
+              sourceId={route.sourceId}
+              shelves={shelves}
+              allTags={tags}
+              onBackToLibrary={() => navigate({ view: 'library' })}
+              onOpenEntry={(entryId) => navigate({ view: 'reader', entryId })}
+              onAskSourceRag={(src) =>
+                navigate({
+                  view: 'rag',
+                  initialScope: { scope_type: 'source', scope_id: src.id, title: `书源问答：${src.title}` },
+                })
+              }
+              onSourceDeleted={() => navigate({ view: 'library' })}
+              onJobsChanged={refreshJobs}
+              onRefreshSidebar={refreshLibrary}
+            />
+          )}
+
+          {route.view === 'reader' && (
+            <BilingualReader
+              entryId={route.entryId}
+              focusBlockId={route.blockId}
+              user={user}
+              allTags={tags}
+              onBackToSource={(sourceId) => navigate({ view: 'source', sourceId })}
+              onOpenEntry={(entryId, blockId) => navigate({ view: 'reader', entryId, blockId })}
+              onOpenSettings={() => navigate({ view: 'settings' })}
+            />
+          )}
+
+          {route.view === 'search' && (
+            <SearchView
+              initialQuery={route.query}
+              initialTagId={route.tagId}
+              sources={sources}
+              tags={tags}
+              onOpenHit={(entryId, blockId) => navigate({ view: 'reader', entryId, blockId })}
+            />
+          )}
+
+          {route.view === 'rag' && (
+            <RagChatView
+              shelves={shelves}
+              sources={sources}
+              initialScope={route.initialScope}
+              onJumpToCitation={(entryId, blockId) => navigate({ view: 'reader', entryId, blockId })}
+            />
+          )}
+
+          {route.view === 'transfer' && (
+            <TransferView
+              user={user}
+              sources={sources}
+              onImported={() => {
+                refreshLibrary();
+                refreshJobs();
+              }}
+            />
+          )}
+
+          {route.view === 'settings' && (
+            <SettingsView user={user} tags={tags} onTagsChanged={refreshLibrary} />
+          )}
+        </main>
+
+        {/* Mobile Bottom Tab Navigation (hidden in immersive reader) */}
+        {!isReaderView && (
+          <nav className="lg:hidden bg-[var(--bg-header)] backdrop-blur-md border-t border-[var(--border-subtle)] px-2 pt-1.5 safe-pb grid grid-cols-5 gap-1 shrink-0 z-30">
+            {[
+              { id: 'library', label: '书库', icon: BookOpen, active: route.view === 'library' || route.view === 'source', action: () => navigate({ view: 'library' }) },
+              { id: 'search', label: '检索', icon: Search, active: route.view === 'search', action: () => navigate({ view: 'search', query: quickSearch }) },
+              { id: 'rag', label: '问答', icon: MessageSquare, active: route.view === 'rag', action: () => navigate({ view: 'rag' }) },
+              { id: 'bookmarks', label: '收藏', icon: Star, active: route.view === 'bookmarks', action: () => navigate({ view: 'bookmarks' }) },
+              { id: 'settings', label: '设置', icon: Settings, active: route.view === 'settings', action: () => navigate({ view: 'settings' }) },
+            ].map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  onClick={item.action}
+                  className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl transition-colors ${
+                    item.active ? 'text-[var(--accent-text)]' : 'text-[var(--ink-muted)]'
+                  }`}
+                >
+                  <div
+                    className={`px-3 py-1 rounded-full transition-colors ${
+                      item.active ? 'bg-[var(--accent-soft)]' : ''
+                    }`}
+                  >
+                    <Icon className="w-[18px] h-[18px]" />
+                  </div>
+                  <span className="text-[11px] font-medium leading-none">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
         )}
+      </div>
 
-        {route.view === 'bookmarks' && (
-          <div className="h-full overflow-y-auto p-6">
-            <div className="max-w-4xl mx-auto space-y-6">
-              <h1 className="text-xl font-semibold">我的收藏</h1>
-              <section className="space-y-2">
-                <h2 className="text-xs font-semibold text-[#7c7469] uppercase">收藏的书源 ({bookmarks.sources.length})</h2>
-                <div className="bg-white rounded-xl border border-[#e6dfd3] divide-y divide-[#f0eae0]">
-                  {bookmarks.sources.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-[#8a8275]">暂无收藏书源</div>
-                  ) : (
-                    bookmarks.sources.map((s) => (
-                      <button
-                        key={s.id}
-                        onClick={() => setRoute({ view: 'source', sourceId: s.id })}
-                        className="w-full text-left px-4 py-3 hover:bg-[#faf7f1] text-sm font-medium flex justify-between"
-                      >
-                        <span>{s.title}</span>
-                        <span className="text-xs text-[#7c7469]">{s.scope === 'public' ? '公共书库' : '个人空间'}</span>
-                      </button>
-                    ))
-                  )}
-                </div>
-              </section>
-
-              <section className="space-y-2">
-                <h2 className="text-xs font-semibold text-[#7c7469] uppercase">收藏的条目 ({bookmarks.entries.length})</h2>
-                <div className="bg-white rounded-xl border border-[#e6dfd3] divide-y divide-[#f0eae0]">
-                  {bookmarks.entries.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-[#8a8275]">暂无收藏条目</div>
-                  ) : (
-                    bookmarks.entries.map((e) => (
-                      <button
-                        key={e.id}
-                        onClick={() => setRoute({ view: 'reader', entryId: e.id })}
-                        className="w-full text-left px-4 py-3 hover:bg-[#faf7f1] text-sm flex justify-between"
-                      >
-                        <span className="font-medium">{e.title}</span>
-                        <span className="text-xs text-[#7c7469]">{e.source_title}</span>
-                      </button>
-                    ))
-                  )}
-                </div>
-              </section>
-            </div>
-          </div>
-        )}
-
-        {route.view === 'source' && (
-          <SourceView
-            sourceId={route.sourceId}
-            shelves={shelves}
-            allTags={tags}
-            onOpenEntry={(entryId) => setRoute({ view: 'reader', entryId })}
-            onAskSourceRag={(src) =>
-              setRoute({
-                view: 'rag',
-                initialScope: { scope_type: 'source', scope_id: src.id, title: `书源问答：${src.title}` },
-              })
-            }
-            onSourceDeleted={() => setRoute({ view: 'library' })}
-            onJobsChanged={refreshJobs}
-            onRefreshSidebar={refreshLibrary}
-          />
-        )}
-
-        {route.view === 'reader' && (
-          <BilingualReader
-            entryId={route.entryId}
-            focusBlockId={route.blockId}
-            user={user}
-            allTags={tags}
-            onBackToSource={(sourceId) => setRoute({ view: 'source', sourceId })}
-            onOpenEntry={(entryId, blockId) => setRoute({ view: 'reader', entryId, blockId })}
-            onOpenSettings={() => setRoute({ view: 'settings' })}
-          />
-        )}
-
-        {route.view === 'search' && (
-          <SearchView
-            initialQuery={route.query}
-            sources={sources}
-            tags={tags}
-            onOpenHit={(entryId, blockId) => setRoute({ view: 'reader', entryId, blockId })}
-          />
-        )}
-
-        {route.view === 'rag' && (
-          <RagChatView
-            shelves={shelves}
-            sources={sources}
-            initialScope={route.initialScope}
-            onJumpToCitation={(entryId, blockId) => setRoute({ view: 'reader', entryId, blockId })}
-          />
-        )}
-
-        {route.view === 'transfer' && (
-          <TransferView
-            user={user}
-            sources={sources}
-            onImported={() => {
-              refreshLibrary();
-              refreshJobs();
-            }}
-          />
-        )}
-
-        {route.view === 'settings' && (
-          <SettingsView user={user} tags={tags} onTagsChanged={refreshLibrary} />
-        )}
-      </main>
-
-      {/* Modals */}
+      {/* Add Source Modal */}
       {showSourceModal && (
         <SourceModal
           user={user}
@@ -593,34 +984,53 @@ export function App() {
             refreshLibrary();
             refreshJobs();
             if (extra?.scannedPdfs && extra.scannedPdfs.length > 0) {
-              flash(`已导入，注意以下 PDF 疑似无文本层扫描版（暂不支持 OCR，可切换查看原 PDF）：${extra.scannedPdfs.join(', ')}`);
+              flash(
+                `已导入，注意以下 PDF 疑似无文本层扫描版（暂不支持 OCR，可切换查看原 PDF）：${extra.scannedPdfs.join(', ')}`
+              );
             } else {
               flash(`书源「${src.title}」创建成功`);
             }
-            setRoute({ view: 'source', sourceId: src.id });
+            navigate({ view: 'source', sourceId: src.id });
           }}
         />
       )}
 
+      {/* Create Shelf Modal */}
       {shelfDialog && (
-        <div className="fixed inset-0 z-50 bg-black/35 flex items-center justify-center p-4">
-          <form onSubmit={handleCreateShelf} className="bg-white border border-[#e6dfd3] rounded-2xl p-5 w-full max-w-sm space-y-3">
-            <h3 className="text-sm font-semibold">
-              新建{shelfDialog.scope === 'public' ? '公共' : '个人'}书架
-            </h3>
+        <div
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-end sm:items-center justify-center sm:p-4 animate-fade-in"
+          onClick={() => setShelfDialog(null)}
+        >
+          <form
+            onSubmit={handleCreateShelf}
+            onClick={(e) => e.stopPropagation()}
+            className="sl-popover rounded-t-3xl sm:rounded-2xl p-6 w-full sm:max-w-sm space-y-4 animate-slide-up safe-pb"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-[var(--ink-primary)]">
+                新建{shelfDialog.scope === 'public' ? '公共' : '个人'}书架
+              </h3>
+              <button type="button" onClick={() => setShelfDialog(null)} className="p-1.5 rounded-lg sl-btn-ghost">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
             <input
               autoFocus
               required
               value={newShelfName}
               onChange={(e) => setNewShelfName(e.target.value)}
               placeholder="输入书架名称（如 哲学、后端技术、先秦古籍）"
-              className="w-full px-3 py-2 text-sm border border-[#dfd8cb] rounded-lg"
+              className="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl sl-input"
             />
-            <div className="flex justify-end gap-2 text-xs">
-              <button type="button" onClick={() => setShelfDialog(null)} className="px-3 py-1.5 rounded-lg border border-[#dfd8cb]">
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShelfDialog(null)}
+                className="px-4 py-2 rounded-xl sl-btn-secondary text-sm font-medium"
+              >
                 取消
               </button>
-              <button type="submit" className="px-4 py-1.5 rounded-lg bg-[#2c357a] text-white font-medium">
+              <button type="submit" className="px-5 py-2 rounded-xl sl-btn-primary text-sm font-medium">
                 创建
               </button>
             </div>
@@ -628,49 +1038,70 @@ export function App() {
         </div>
       )}
 
+      {/* Background Jobs Modal */}
       {showJobsModal && (
-        <div className="fixed inset-0 z-50 bg-black/35 flex items-center justify-center p-4">
-          <div className="bg-white border border-[#e6dfd3] rounded-2xl w-full max-w-lg max-h-[80vh] flex flex-col">
-            <div className="px-5 py-3.5 border-b border-[#eee8dc] flex items-center justify-between">
-              <h3 className="text-sm font-semibold">后台任务进度（同步 / 批量翻译 / 向量重建）</h3>
-              <button onClick={() => setShowJobsModal(false)} className="text-xs text-[#6d665c] hover:underline">
-                关闭
+        <div
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-end sm:items-center justify-center sm:p-4 animate-fade-in"
+          onClick={() => setShowJobsModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="sl-popover rounded-t-3xl sm:rounded-2xl w-full sm:max-w-lg max-h-[85dvh] flex flex-col animate-slide-up overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-semibold text-[var(--ink-primary)]">后台任务进度</h3>
+                <p className="text-xs text-[var(--ink-muted)] mt-0.5">全量同步 · 批量预翻译 · 向量索引重建</p>
+              </div>
+              <button onClick={() => setShowJobsModal(false)} className="p-1.5 rounded-lg sl-btn-ghost">
+                <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-4 space-y-2.5 text-xs">
+            <div className="flex-1 overflow-y-auto p-4 space-y-3 safe-pb">
               {jobs.length === 0 ? (
-                <div className="text-center py-8 text-[#8a8275]">暂无后台任务记录</div>
+                <div className="text-center py-12 text-sm text-[var(--ink-muted)]">暂无后台任务记录</div>
               ) : (
-                jobs.map((j) => (
-                  <div key={j.id} className="p-3 rounded-xl border border-[#eee8dc] bg-[#faf8f5] space-y-1">
-                    <div className="flex items-center justify-between">
-                      <span className="font-medium text-[#1f1d1a]">
-                        {j.job_type} {j.source_title ? `· ${j.source_title}` : ''}
-                      </span>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] ${
-                          j.status === 'completed'
-                            ? 'bg-emerald-50 text-emerald-700'
-                            : j.status === 'failed'
-                            ? 'bg-red-50 text-red-700'
-                            : 'bg-indigo-50 text-indigo-700'
-                        }`}
-                      >
-                        {j.status}
-                      </span>
-                    </div>
-                    <div className="text-[#5c564d]">{j.message}</div>
-                    {j.progress_total > 0 && (
-                      <div className="w-full h-1.5 bg-[#e6dfd3] rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-[#2c357a] transition-all"
-                          style={{ width: `${Math.min(100, Math.round((j.progress_done / j.progress_total) * 100))}%` }}
-                        />
+                jobs.map((j) => {
+                  const pct =
+                    j.progress_total > 0 ? Math.min(100, Math.round((j.progress_done / j.progress_total) * 100)) : 0;
+                  const statusStyle =
+                    j.status === 'completed'
+                      ? 'bg-[var(--status-success-bg)] text-[var(--status-success-ink)] border-[var(--status-success-border)]'
+                      : j.status === 'failed'
+                      ? 'bg-[var(--status-danger-bg)] text-[var(--status-danger-ink)] border-[var(--status-danger-border)]'
+                      : 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent-border)]';
+                  return (
+                    <div
+                      key={j.id}
+                      className="p-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-sm text-[var(--ink-primary)] truncate">
+                          {j.job_type}
+                          {j.source_title ? ` · ${j.source_title}` : ''}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium border shrink-0 ${statusStyle}`}>
+                          {j.status}
+                        </span>
                       </div>
-                    )}
-                    {j.error && <div className="text-red-600">{j.error}</div>}
-                  </div>
-                ))
+                      {j.message && <div className="text-[var(--ink-secondary)] leading-relaxed">{j.message}</div>}
+                      {j.progress_total > 0 && (
+                        <div className="space-y-1">
+                          <div className="w-full h-1.5 bg-[var(--bg-subtle)] rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-[var(--accent)] rounded-full transition-all duration-300"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <div className="text-[11px] text-[var(--ink-muted)] tabular-nums text-right">
+                            {j.progress_done} / {j.progress_total} ({pct}%)
+                          </div>
+                        </div>
+                      )}
+                      {j.error && <div className="text-[var(--status-danger-ink)] break-words">{j.error}</div>}
+                    </div>
+                  );
+                })
               )}
             </div>
           </div>
