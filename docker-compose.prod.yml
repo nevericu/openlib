@@ -1,0 +1,20 @@
+services:
+  openlib:
+    image: ghcr.io/nevericu/openlib:latest
+    container_name: openlib
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      - SMARTLIBRARY_DATA_DIR=/app/data
+      - SMARTLIBRARY_COOKIE_SECURE=1
+    volumes:
+      - ./data:/app/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    mem_limit: 512m
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
