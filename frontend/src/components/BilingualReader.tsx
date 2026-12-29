@@ -62,6 +62,7 @@ interface Props {
   onBackToSource: (sourceId: string) => void;
   onOpenEntry: (entryId: string, blockId?: string | null) => void;
   onOpenSettings: () => void;
+  onJobsChanged?: () => void;
 }
 
 interface PendingHighlight {
@@ -82,6 +83,7 @@ export const BilingualReader: React.FC<Props> = ({
   onBackToSource,
   onOpenEntry,
   onOpenSettings,
+  onJobsChanged,
 }) => {
   const { prefs, updatePrefs } = usePreferences();
 
@@ -143,12 +145,27 @@ export const BilingualReader: React.FC<Props> = ({
   const [showAppearance, setShowAppearance] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
 
-  // Translation streaming state
+  // Translation streaming state (server-side persistent background task + live SSE subscriber)
   const [translating, setTranslating] = useState(false);
-  const [streamProgress, setStreamProgress] = useState<{ done: number; total: number } | null>(null);
+  const [translationPaused, setTranslationPaused] = useState(false);
+  const [streamProgress, setStreamProgress] = useState<{
+    done: number;
+    total: number;
+    entryDone: number;
+    entryTotal: number;
+    cachedCount: number;
+    incremental: boolean;
+    force: boolean;
+    resumed: boolean;
+  } | null>(null);
+  const [streamNotice, setStreamNotice] = useState('');
   const [streamError, setStreamError] = useState('');
   const [streamingBlockId, setStreamingBlockId] = useState<string | null>(null);
+  const [streamingDrafts, setStreamingDrafts] = useState<Record<string, string>>({});
+  const [blockErrors, setBlockErrors] = useState<Record<string, string>>({});
   const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
 
   // Editing block translation
   const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
@@ -185,8 +202,14 @@ export const BilingualReader: React.FC<Props> = ({
 
   const translationStats = useMemo(() => {
     const translatable = blocks.filter((b) => b.needs_translation);
-    const translated = translatable.filter((b) => Boolean(b.effective_translation) && !b.is_stale_translation);
-    return { total: translatable.length, done: translated.length };
+    const translated = translatable.filter(
+      (b) => Boolean(b.effective_translation && b.effective_translation.trim()) && !b.is_stale_translation
+    );
+    return {
+      total: translatable.length,
+      done: translated.length,
+      remaining: Math.max(0, translatable.length - translated.length),
+    };
   }, [blocks]);
 
   // Precompute smart sentence-level / list-item alignments for long bilingual paragraphs
@@ -380,42 +403,83 @@ export const BilingualReader: React.FC<Props> = ({
     setScrollProgress(Math.min(100, Math.max(0, (el.scrollTop / max) * 100)));
   };
 
-  const startStreamingTranslation = (targetEntryId: string, force = false) => {
+  const startStreamingTranslation = (
+    targetEntryId: string,
+    force = false,
+    options?: { since?: string; attachOnly?: boolean }
+  ) => {
     abortRef.current?.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setTranslating(true);
+    setTranslationPaused(false);
     setStreamError('');
-    setStreamProgress(null);
+    setStreamingDrafts({});
+    if (force) {
+      setBlockErrors({});
+      setStreamNotice('');
+    }
+
+    const params = new URLSearchParams({ force: force ? 'true' : 'false' });
+    if (options?.since) params.set('since', options.since);
+    if (options?.attachOnly) params.set('attach_only', 'true');
 
     consumeSSE(
-      `/api/entries/${targetEntryId}/translate/stream?force=${force ? 'true' : 'false'}`,
+      `/api/entries/${targetEntryId}/translate/stream?${params.toString()}`,
       { method: 'GET' },
       {
         signal: ctrl.signal,
         onEvent: (ev, payload) => {
+          if (!mountedRef.current || ctrl.signal.aborted) return;
           if (ev === 'start') {
-            setStreamProgress({ done: 0, total: payload.total });
+            setStreamProgress({
+              done: payload.done ?? 0,
+              total: payload.total ?? 0,
+              entryDone: payload.entry_done ?? payload.done ?? 0,
+              entryTotal: payload.entry_total ?? payload.total ?? 0,
+              cachedCount: payload.cached_count ?? 0,
+              incremental: Boolean(payload.incremental),
+              force: Boolean(payload.force),
+              resumed: Boolean(payload.resumed),
+            });
+            onJobsChanged?.();
           } else if (ev === 'block_start') {
             setStreamingBlockId(payload.block_id);
-            setBlocks((prev) =>
-              prev.map((b) =>
-                b.id === payload.block_id ? { ...b, effective_translation: '', shared_translation: '' } : b
-              )
-            );
+            setStreamingDrafts((prev) => ({ ...prev, [payload.block_id]: '' }));
+            setBlockErrors((prev) => {
+              if (!(payload.block_id in prev)) return prev;
+              const next = { ...prev };
+              delete next[payload.block_id];
+              return next;
+            });
           } else if (ev === 'block_delta') {
-            setBlocks((prev) =>
-              prev.map((b) =>
-                b.id === payload.block_id
-                  ? {
-                      ...b,
-                      effective_translation: (b.effective_translation || '') + payload.delta,
-                    }
-                  : b
-              )
-            );
+            setStreamingDrafts((prev) => ({
+              ...prev,
+              [payload.block_id]: (prev[payload.block_id] || '') + payload.delta,
+            }));
           } else if (ev === 'block_done') {
-            setStreamProgress({ done: payload.done, total: payload.total });
+            setStreamProgress((prev) => ({
+              done: payload.done ?? (prev ? prev.done + 1 : 1),
+              total: payload.total ?? prev?.total ?? 0,
+              entryDone: payload.entry_done ?? payload.done ?? (prev ? prev.entryDone + 1 : 1),
+              entryTotal: payload.entry_total ?? payload.total ?? prev?.entryTotal ?? 0,
+              cachedCount: payload.cached_count ?? prev?.cachedCount ?? 0,
+              incremental: prev?.incremental ?? false,
+              force: prev?.force ?? force,
+              resumed: prev?.resumed ?? false,
+            }));
+            setStreamingDrafts((prev) => {
+              if (!(payload.block_id in prev)) return prev;
+              const next = { ...prev };
+              delete next[payload.block_id];
+              return next;
+            });
+            setBlockErrors((prev) => {
+              if (!(payload.block_id in prev)) return prev;
+              const next = { ...prev };
+              delete next[payload.block_id];
+              return next;
+            });
             setBlocks((prev) =>
               prev.map((b) =>
                 b.id === payload.block_id
@@ -428,28 +492,85 @@ export const BilingualReader: React.FC<Props> = ({
                   : b
               )
             );
+          } else if (ev === 'block_error') {
+            setStreamingDrafts((prev) => {
+              if (!(payload.block_id in prev)) return prev;
+              const next = { ...prev };
+              delete next[payload.block_id];
+              return next;
+            });
+            setBlockErrors((prev) => ({
+              ...prev,
+              [payload.block_id]: payload.message || '该段落翻译失败',
+            }));
+          } else if (ev === 'cancelled') {
+            setTranslating(false);
+            setTranslationPaused(true);
+            setStreamingBlockId(null);
+            setStreamingDrafts({});
+            setStreamProgress(null);
+            if (payload.message) setStreamNotice(payload.message);
+            onJobsChanged?.();
           } else if (ev === 'error') {
             setStreamError(payload.message || '翻译出错');
             setTranslating(false);
             setStreamingBlockId(null);
+            setStreamingDrafts({});
+            onJobsChanged?.();
           } else if (ev === 'done') {
             setTranslating(false);
             setStreamingBlockId(null);
+            setStreamingDrafts({});
+            setStreamProgress(null);
+            if (payload.failed_count > 0) {
+              setStreamError(`有 ${payload.failed_count} 段翻译失败，可在对应段落点击「重试」或稍后继续增量翻译。`);
+            }
+            onJobsChanged?.();
           }
         },
         onError: (err) => {
+          if (!mountedRef.current || ctrl.signal.aborted) return;
           setStreamError(err.message);
           setTranslating(false);
           setStreamingBlockId(null);
+          setStreamingDrafts({});
         },
       }
     );
   };
 
-  const loadEntry = async (autoSync = true) => {
+  const handleStopTranslation = async () => {
+    abortRef.current?.abort();
+    setTranslating(false);
+    setTranslationPaused(true);
+    setStreamingBlockId(null);
+    setStreamingDrafts({});
+    setStreamProgress(null);
+    try {
+      const res = await api.post<{ entry_done?: number; entry_total?: number }>(`/api/entries/${entryId}/translate/cancel`);
+      if (res.entry_total) {
+        setStreamNotice(`已手动停止翻译，已保存 ${res.entry_done ?? 0}/${res.entry_total} 段译文缓存，随时可增量继续。`);
+      } else {
+        setStreamNotice('已手动停止翻译，已完成段落已保留缓存。');
+      }
+      onJobsChanged?.();
+    } catch (err: any) {
+      setStreamError(err.message || '停止翻译失败');
+    }
+  };
+
+  const loadEntry = async (autoSync = true, customNotice = '') => {
+    const seq = ++loadSeqRef.current;
     abortRef.current?.abort();
     setLoading(true);
+    setTranslating(false);
+    setTranslationPaused(false);
+    setStreamProgress(null);
     setStreamError('');
+    setStreamNotice(customNotice);
+    setStreamingBlockId(null);
+    setStreamingDrafts({});
+    setBlockErrors({});
     setRagSessionId(null);
     setRagMessages([]);
     setShowPdf(false);
@@ -459,6 +580,7 @@ export const BilingualReader: React.FC<Props> = ({
     setPeekedBlocks({});
     try {
       const res = await api.get<EntryDetailResponse>(`/api/entries/${entryId}?auto_sync=${autoSync}`);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setData(res);
       setBlocks(res.blocks);
       setAnnotations(res.annotations);
@@ -472,20 +594,48 @@ export const BilingualReader: React.FC<Props> = ({
         scrollToBlock(res.progress.last_block_id);
       }
 
-      const needsAuto = res.blocks.some(
-        (b) => b.needs_translation && (!b.effective_translation || b.is_stale_translation)
-      );
-      if (needsAuto) {
-        startStreamingTranslation(entryId, false);
+      const ts = res.translation_status;
+      if (res.sync_info?.changed && (res.sync_info.preserved_blocks || 0) > 0) {
+        setStreamNotice(
+          `检测到源站更新：已保留 ${res.sync_info.preserved_blocks} 段译文缓存，仅增量翻译 ${res.sync_info.changed_blocks} 段更新内容。`
+        );
+      }
+
+      if (ts) {
+        if (ts.is_running) {
+          // Seamlessly re-attach to the already-running server background translation task
+          startStreamingTranslation(entryId, false, { since: ts.snapshot_at });
+        } else if (ts.remaining_count === 0) {
+          // Everything is already cached and up to date -> do NOT trigger any translation!
+          setTranslationPaused(false);
+        } else if (ts.status === 'paused') {
+          // User explicitly stopped translation for this unchanged entry -> wait for manual resume
+          setTranslationPaused(true);
+        } else {
+          // Translate ONLY missing or updated blocks in the server-side background task
+          startStreamingTranslation(entryId, false, { since: ts.snapshot_at });
+        }
+      } else {
+        const needsAuto = res.blocks.some(
+          (b) => b.needs_translation && (!b.effective_translation?.trim() || b.is_stale_translation)
+        );
+        if (needsAuto) {
+          startStreamingTranslation(entryId, false);
+        }
       }
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     loadEntry(true);
     return () => {
+      mountedRef.current = false;
+      // Disconnect SSE subscriber only; server-side background translation continues uninterrupted!
       abortRef.current?.abort();
     };
   }, [entryId]);
@@ -505,9 +655,26 @@ export const BilingualReader: React.FC<Props> = ({
   const handleForceRefresh = async () => {
     setRefreshing(true);
     setShowMoreMenu(false);
+    setStreamError('');
     try {
-      await api.post(`/api/entries/${entryId}/refresh`);
-      await loadEntry(false);
+      const res = await api.post<{
+        ok: boolean;
+        sync_info?: { changed?: boolean; preserved_blocks?: number; changed_blocks?: number; status?: string };
+      }>(`/api/entries/${entryId}/refresh`);
+      const info = res.sync_info;
+      if (info && info.changed === false) {
+        setStreamNotice(
+          info.status === 'archived_offline'
+            ? '源站页面已下线，已保留本地归档内容与全部译文。'
+            : '源站内容无变化，已保留全部缓存译文（未触发重新翻译）。'
+        );
+        return;
+      }
+      const msg =
+        info && (info.preserved_blocks || 0) > 0
+          ? `源站内容已更新：保留 ${info.preserved_blocks} 段未变译文，仅增量翻译 ${info.changed_blocks ?? 0} 段更新内容。`
+          : '';
+      await loadEntry(false, msg);
     } catch (err: any) {
       setStreamError(err.message || '刷新失败');
     } finally {
@@ -539,6 +706,12 @@ export const BilingualReader: React.FC<Props> = ({
 
   const handleRetranslateBlock = async (blockId: string) => {
     setStreamingBlockId(blockId);
+    setBlockErrors((prev) => {
+      if (!(blockId in prev)) return prev;
+      const next = { ...prev };
+      delete next[blockId];
+      return next;
+    });
     try {
       const res = await api.post<{ translated_text: string }>(`/api/blocks/${blockId}/retranslate`);
       setBlocks((prev) =>
@@ -554,6 +727,7 @@ export const BilingualReader: React.FC<Props> = ({
         )
       );
     } catch (err: any) {
+      setBlockErrors((prev) => ({ ...prev, [blockId]: err.message || '重译失败' }));
       setStreamError(err.message);
     } finally {
       setStreamingBlockId(null);
@@ -748,7 +922,13 @@ export const BilingualReader: React.FC<Props> = ({
   } as React.CSSProperties;
 
   const renderBlockBody = (block: BlockItem, side: 'original' | 'translated') => {
-    const text = side === 'original' ? block.raw_text : block.effective_translation || '';
+    const liveDraft = side === 'translated' && !block.personal_override ? streamingDrafts[block.id] : undefined;
+    const text =
+      side === 'original'
+        ? block.raw_text
+        : liveDraft !== undefined
+        ? liveDraft
+        : block.effective_translation || '';
     const blockAnns = annotations.filter((a) => a.block_id === block.id && a.side === side && !a.is_orphaned);
 
     if (block.block_type === 'hr') {
@@ -799,6 +979,23 @@ export const BilingualReader: React.FC<Props> = ({
       if (!block.needs_translation) {
         return <div className="text-xs text-[var(--ink-faint)] italic select-none py-0.5">现代汉语 · 无需翻译</div>;
       }
+      const blkErr = blockErrors[block.id];
+      if (blkErr) {
+        return (
+          <div className="text-xs text-[var(--status-danger-ink)] flex flex-wrap items-center gap-2 py-1">
+            <span>翻译失败：{blkErr}</span>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                handleRetranslateBlock(block.id);
+              }}
+              className="px-2 py-0.5 rounded-md bg-[var(--status-danger-bg)] border border-[var(--status-danger-border)] font-medium hover:opacity-85"
+            >
+              重试此段
+            </button>
+          </div>
+        );
+      }
       return (
         <div className="text-xs text-[var(--ink-muted)] italic flex items-center gap-2 py-1">
           {streamingBlockId === block.id ? (
@@ -806,6 +1003,8 @@ export const BilingualReader: React.FC<Props> = ({
               <span className="inline-block w-2 h-2 rounded-full bg-[var(--accent)] animate-pulse" />
               <span>正在流式翻译...</span>
             </>
+          ) : translationPaused ? (
+            <span>翻译已暂停（点击顶部继续增量翻译）</span>
           ) : (
             <span>等待翻译...</span>
           )}
@@ -1041,19 +1240,22 @@ export const BilingualReader: React.FC<Props> = ({
               </button>
             )}
 
-            {/* Active Streaming Progress Pill */}
+            {/* Active Background Translation Progress Pill */}
             {translating && (
               <button
-                onClick={() => {
-                  abortRef.current?.abort();
-                  setTranslating(false);
-                }}
+                onClick={handleStopTranslation}
                 className="h-9 px-2.5 rounded-xl bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)] border border-[var(--status-warn-border)] text-xs font-medium flex items-center gap-1.5"
-                title="点击停止流式翻译"
+                title={
+                  streamProgress?.incremental
+                    ? `后台增量翻译中：仅译 ${streamProgress.total} 段更新/未译内容（${streamProgress.cachedCount} 段已命中缓存），离开页面后后台继续；点击停止`
+                    : '后台翻译进行中，离开页面不会中断；点击手动停止'
+                }
               >
-                <Square className="w-3 h-3 fill-current" />
-                <span className="tabular-nums">
-                  {streamProgress ? `${streamProgress.done}/${streamProgress.total}` : '翻译中'}
+                <Square className="w-3 h-3 fill-current shrink-0" />
+                <span className="tabular-nums whitespace-nowrap">
+                  {streamProgress
+                    ? `${streamProgress.incremental ? '增量 ' : ''}${streamProgress.entryDone}/${streamProgress.entryTotal}`
+                    : '翻译中'}
                 </span>
               </button>
             )}
@@ -1358,16 +1560,34 @@ export const BilingualReader: React.FC<Props> = ({
             <span>{isBookmarked ? '取消收藏条目' : '收藏此条目'}</span>
           </button>
 
-          {!translating && (
+          {!translating && translationStats.remaining > 0 && (
             <button
               onClick={() => {
-                startStreamingTranslation(entryId, true);
+                startStreamingTranslation(entryId, false);
                 setShowMoreMenu(false);
               }}
               className="w-full px-3 py-2 rounded-xl sl-btn-ghost flex items-center gap-2.5 text-left"
             >
               <Languages className="w-4 h-4 text-[var(--accent-text)]" />
-              <span>重新翻译全文</span>
+              <span>增量翻译未译内容 ({translationStats.remaining} 段)</span>
+            </button>
+          )}
+
+          {!translating && translationStats.total > 0 && (
+            <button
+              onClick={() => {
+                setShowMoreMenu(false);
+                if (
+                  translationStats.done === 0 ||
+                  confirm(`确定强制重译全部 ${translationStats.total} 段内容吗？默认情况下系统已自动跳过未变更段落，仅增量翻译更新内容。`)
+                ) {
+                  startStreamingTranslation(entryId, true);
+                }
+              }}
+              className="w-full px-3 py-2 rounded-xl sl-btn-ghost flex items-center gap-2.5 text-left"
+            >
+              <RotateCcw className="w-4 h-4 text-[var(--ink-secondary)]" />
+              <span>强制重译全部内容</span>
             </button>
           )}
 
@@ -1429,6 +1649,14 @@ export const BilingualReader: React.FC<Props> = ({
       {data.sync_error && (
         <div className="px-4 sm:px-6 py-2 bg-[var(--status-warn-bg)] border-b border-[var(--status-warn-border)] text-xs text-[var(--status-warn-ink)] shrink-0">
           按需更新源站时遇到网络异常（已展示本地缓存）：{data.sync_error}
+        </div>
+      )}
+      {streamNotice && (
+        <div className="px-4 sm:px-6 py-2 bg-[var(--accent-soft)] border-b border-[var(--accent-border)] text-xs text-[var(--accent-text)] flex items-center justify-between gap-3 shrink-0">
+          <span className="min-w-0 break-words">{streamNotice}</span>
+          <button onClick={() => setStreamNotice('')} className="p-0.5 rounded hover:bg-black/5 shrink-0" aria-label="关闭提示">
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
       {streamError && (
@@ -1700,10 +1928,26 @@ export const BilingualReader: React.FC<Props> = ({
                     {data.entry.detected_language}
                   </span>
                 )}
-                <span className="px-2.5 py-0.5 rounded-full bg-[var(--bg-subtle)] text-[var(--ink-muted)] tabular-nums">
+                <span
+                  className={`px-2.5 py-0.5 rounded-full tabular-nums ${
+                    translationStats.total > 0 && translationStats.remaining === 0
+                      ? 'bg-[var(--status-success-bg)] text-[var(--status-success-ink)] font-medium'
+                      : 'bg-[var(--bg-subtle)] text-[var(--ink-muted)]'
+                  }`}
+                >
                   {blocks.length} 段
-                  {translationStats.total > 0 && ` · 已译 ${translationStats.done}/${translationStats.total}`}
+                  {translationStats.total > 0 &&
+                    (translationStats.remaining === 0
+                      ? ` · 已译完 ${translationStats.done}/${translationStats.total}`
+                      : ` · 已译 ${translationStats.done}/${translationStats.total}`)}
                 </span>
+                {translating && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)] font-medium">
+                    {streamProgress?.incremental
+                      ? `后台增量翻译中（仅 ${streamProgress.total} 段更新，离开不中断）`
+                      : '后台持续翻译中（离开页面不中断）'}
+                  </span>
+                )}
               </div>
 
               <h1
@@ -1722,13 +1966,17 @@ export const BilingualReader: React.FC<Props> = ({
                     <span>{showPdf ? '隐藏原 PDF' : '对照原 PDF'}</span>
                   </button>
                 )}
-                {!translating && translationStats.total > 0 && translationStats.done < translationStats.total && (
+                {!translating && translationStats.remaining > 0 && (
                   <button
                     onClick={() => startStreamingTranslation(entryId, false)}
                     className="px-3 py-1.5 rounded-xl sl-btn-primary flex items-center gap-1.5 font-medium"
                   >
                     <Languages className="w-3.5 h-3.5" />
-                    <span>继续流式翻译</span>
+                    <span>
+                      {translationStats.done > 0
+                        ? `继续增量翻译（剩余 ${translationStats.remaining} 段）`
+                        : `开始后台翻译（${translationStats.remaining} 段）`}
+                    </span>
                   </button>
                 )}
                 {data.entry.source_url && (

@@ -10,7 +10,7 @@ from backend.services.crawler.sync import sync_source_catalog, sync_source_full
 from backend.services.offline import ingest_offline_upload
 from backend.services.rag import generate_entry_summary, rebuild_embeddings_for_sources
 from backend.services.scheduler import spawn_background_job
-from backend.services.translator import batch_translate_source
+from backend.services.translator import batch_translate_source, translation_manager
 
 router = APIRouter(prefix="/api/sources", tags=["sources"])
 
@@ -290,7 +290,16 @@ def get_source_detail(source_id: str, user: CurrentUser = Depends(get_current_us
                    COALESCE(rp.status, 'unread') AS read_status,
                    EXISTS(SELECT 1 FROM bookmarks bm WHERE bm.user_id = ? AND bm.target_type = 'entry' AND bm.target_id = e.id) AS is_bookmarked,
                    (SELECT COUNT(*) FROM blocks b WHERE b.entry_id = e.id) AS block_count,
-                   (SELECT COUNT(*) FROM blocks b JOIN block_translations bt ON bt.block_id = b.id WHERE b.entry_id = e.id) AS translated_block_count
+                   (SELECT COUNT(*) FROM blocks b WHERE b.entry_id = e.id AND b.needs_translation = 1) AS translatable_block_count,
+                   (
+                       SELECT COUNT(*)
+                       FROM blocks b
+                       JOIN block_translations bt ON bt.block_id = b.id
+                       WHERE b.entry_id = e.id
+                         AND b.needs_translation = 1
+                         AND TRIM(COALESCE(bt.translated_text, '')) != ''
+                         AND bt.source_content_hash = b.content_hash
+                   ) AS translated_block_count
             FROM entries e
             LEFT JOIN reading_progress rp ON rp.entry_id = e.id AND rp.user_id = ?
             WHERE e.source_id = ?
@@ -310,13 +319,20 @@ def get_source_detail(source_id: str, user: CurrentUser = Depends(get_current_us
             (user.id, source_id),
         ).fetchone()
 
+    running_entry_ids = translation_manager.get_running_entry_ids(source_id)
+    entry_items = []
+    for e in entries:
+        item = dict(e)
+        item["is_translating"] = item["id"] in running_entry_ids
+        entry_items.append(item)
+
     return {
         "source": dict(src),
         "can_manage": (user.is_admin if src["scope"] == "public" else src["owner_id"] == user.id),
         "is_bookmarked": bm is not None,
         "terminology": [dict(t) for t in terms],
         "tags": [dict(t) for t in tags],
-        "entries": [dict(e) for e in entries],
+        "entries": entry_items,
     }
 
 
@@ -347,7 +363,10 @@ def update_source(source_id: str, payload: SourceUpdate, user: CurrentUser = Dep
 
 
 @router.delete("/{source_id}")
-def delete_source(source_id: str, user: CurrentUser = Depends(get_current_user)) -> dict:
+async def delete_source(source_id: str, user: CurrentUser = Depends(get_current_user)) -> dict:
+    with get_db() as conn:
+        assert_can_manage_source(conn, source_id, user)
+    await translation_manager.cancel_source(source_id)
     with get_db() as conn:
         assert_can_manage_source(conn, source_id, user)
         conn.execute("DELETE FROM blocks_fts WHERE source_id = ?", (source_id,))

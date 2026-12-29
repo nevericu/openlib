@@ -134,10 +134,11 @@ async def refine_entry_block_languages(
     entry_id: str,
     source_language_mode: str,
     user_id: str | None = None,
+    only_block_ids: set[str] | None = None,
 ) -> str:
     """Compute block-level languages with heuristic + optional LLM sampling for ambiguous CJK blocks."""
     rows = conn.execute(
-        "SELECT id, block_type, raw_text FROM blocks WHERE entry_id = ? ORDER BY block_index ASC",
+        "SELECT id, block_type, raw_text, detected_language, needs_translation FROM blocks WHERE entry_id = ? ORDER BY block_index ASC",
         (entry_id,),
     ).fetchall()
     if not rows:
@@ -145,12 +146,17 @@ async def refine_entry_block_languages(
 
     decisions: list[tuple[str, LangDecision]] = []
     ambiguous_cjk_samples: list[tuple[str, str]] = []
+    preserved_langs: dict[str, str] = {}
 
     for r in rows:
+        bid = r["id"]
+        if only_block_ids is not None and bid not in only_block_ids:
+            preserved_langs[bid] = r["detected_language"] or "unknown"
+            continue
         dec = detect_block_language_heuristic(r["raw_text"], r["block_type"], source_language_mode)
-        decisions.append((r["id"], dec))
+        decisions.append((bid, dec))
         if source_language_mode == "auto" and dec.language in ("modern_zh", "classical_zh") and dec.confidence < 0.75:
-            ambiguous_cjk_samples.append((r["id"], r["raw_text"]))
+            ambiguous_cjk_samples.append((bid, r["raw_text"]))
 
     if source_language_mode == "auto" and ambiguous_cjk_samples:
         llm_verdict = await classify_chinese_samples_with_llm(
@@ -167,6 +173,10 @@ async def refine_entry_block_languages(
             decisions = updated
 
     lang_counts: dict[str, int] = {}
+    for lang in preserved_langs.values():
+        if lang != "unknown":
+            lang_counts[lang] = lang_counts.get(lang, 0) + 1
+
     for bid, dec in decisions:
         conn.execute(
             "UPDATE blocks SET detected_language = ?, needs_translation = ? WHERE id = ?",

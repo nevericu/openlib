@@ -78,8 +78,8 @@ export const SourceView: React.FC<Props> = ({
   const [editKeepTerms, setEditKeepTerms] = useState(true);
   const [editPlaywright, setEditPlaywright] = useState(false);
 
-  const load = async () => {
-    setLoading(true);
+  const load = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await api.get<{
         source: Source;
@@ -96,24 +96,36 @@ export const SourceView: React.FC<Props> = ({
       setSourceTags(res.tags);
       setEntries(res.entries);
 
-      setEditTitle(res.source.title);
-      setEditShelfId(res.source.shelf_id || '');
-      setEditSyncMode(res.source.sync_mode);
-      setEditInterval(res.source.sync_interval_hours ? String(res.source.sync_interval_hours) : '');
-      setEditTtl(res.source.ttl_hours);
-      setEditLang(res.source.language_mode);
-      setEditStyle(res.source.translation_style);
-      setEditPrompt(res.source.custom_prompt || '');
-      setEditKeepTerms(Boolean(res.source.keep_original_terms));
-      setEditPlaywright(Boolean(res.source.use_playwright));
+      if (!silent) {
+        setEditTitle(res.source.title);
+        setEditShelfId(res.source.shelf_id || '');
+        setEditSyncMode(res.source.sync_mode);
+        setEditInterval(res.source.sync_interval_hours ? String(res.source.sync_interval_hours) : '');
+        setEditTtl(res.source.ttl_hours);
+        setEditLang(res.source.language_mode);
+        setEditStyle(res.source.translation_style);
+        setEditPrompt(res.source.custom_prompt || '');
+        setEditKeepTerms(Boolean(res.source.keep_original_terms));
+        setEditPlaywright(Boolean(res.source.use_playwright));
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    load();
+    load(false);
   }, [sourceId]);
+
+  const hasTranslatingEntries = useMemo(() => entries.some((e) => Boolean(e.is_translating)), [entries]);
+
+  useEffect(() => {
+    if (!hasTranslatingEntries) return;
+    const timer = window.setInterval(() => {
+      load(true);
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [hasTranslatingEntries, sourceId]);
 
   const showToast = (msg: string) => {
     setNotice(msg);
@@ -593,12 +605,37 @@ export const SourceView: React.FC<Props> = ({
                             下线归档
                           </span>
                         )}
-                        {ent.status === 'fetched' && (
-                          <span className="px-2.5 py-0.5 rounded-full bg-[var(--status-success-bg)] text-[var(--status-success-ink)] font-medium tabular-nums">
-                            {ent.block_count} 段
-                            {ent.translated_block_count > 0 ? ` · 已译 ${ent.translated_block_count}` : ''}
-                          </span>
-                        )}
+                        {ent.status === 'fetched' && (() => {
+                          const totalTr = ent.translatable_block_count ?? ent.block_count;
+                          const doneTr = ent.translated_block_count || 0;
+                          if (ent.is_translating) {
+                            return (
+                              <span className="px-2.5 py-0.5 rounded-full bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)] border border-[var(--status-warn-border)] font-medium tabular-nums inline-flex items-center gap-1.5">
+                                <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
+                                <span>后台翻译中 {doneTr}/{totalTr}</span>
+                              </span>
+                            );
+                          }
+                          if (totalTr > 0 && doneTr >= totalTr) {
+                            return (
+                              <span className="px-2.5 py-0.5 rounded-full bg-[var(--status-success-bg)] text-[var(--status-success-ink)] font-medium tabular-nums">
+                                已译完 · {doneTr} 段
+                              </span>
+                            );
+                          }
+                          if (totalTr > 0 && doneTr > 0) {
+                            return (
+                              <span className="px-2.5 py-0.5 rounded-full bg-[var(--bg-subtle)] text-[var(--ink-secondary)] font-medium tabular-nums">
+                                已译 {doneTr}/{totalTr} 段
+                              </span>
+                            );
+                          }
+                          return (
+                            <span className="px-2.5 py-0.5 rounded-full bg-[var(--status-success-bg)] text-[var(--status-success-ink)] font-medium tabular-nums">
+                              {ent.block_count} 段{totalTr > 0 ? ' · 待翻译' : ''}
+                            </span>
+                          );
+                        })()}
                         {Boolean(ent.has_summary) && (
                           <span className="px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium">
                             摘要

@@ -901,6 +901,7 @@ export function App() {
               onBackToSource={(sourceId) => navigate({ view: 'source', sourceId })}
               onOpenEntry={(entryId, blockId) => navigate({ view: 'reader', entryId, blockId })}
               onOpenSettings={() => navigate({ view: 'settings' })}
+              onJobsChanged={refreshJobs}
             />
           )}
 
@@ -1051,7 +1052,7 @@ export function App() {
             <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between">
               <div>
                 <h3 className="text-base font-semibold text-[var(--ink-primary)]">后台任务进度</h3>
-                <p className="text-xs text-[var(--ink-muted)] mt-0.5">全量同步 · 批量预翻译 · 向量索引重建</p>
+                <p className="text-xs text-[var(--ink-muted)] mt-0.5">条目后台翻译 · 全量同步 · 批量预翻译 · 向量索引重建</p>
               </div>
               <button onClick={() => setShowJobsModal(false)} className="p-1.5 rounded-lg sl-btn-ghost">
                 <X className="w-5 h-5" />
@@ -1070,6 +1071,20 @@ export function App() {
                       : j.status === 'failed'
                       ? 'bg-[var(--status-danger-bg)] text-[var(--status-danger-ink)] border-[var(--status-danger-border)]'
                       : 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent-border)]';
+                  const jobTypeLabel: Record<string, string> = {
+                    entry_translate: '条目后台翻译',
+                    batch_translate: '书源批量预翻译',
+                    full_sync: '全量同步',
+                    catalog_sync: '目录更新',
+                    batch_summary: '批量生成摘要',
+                    rebuild_embeddings: '重建向量索引',
+                  };
+                  const statusLabel: Record<string, string> = {
+                    queued: '排队中',
+                    running: '进行中',
+                    completed: '已完成',
+                    failed: '失败',
+                  };
                   return (
                     <div
                       key={j.id}
@@ -1077,11 +1092,11 @@ export function App() {
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-sm text-[var(--ink-primary)] truncate">
-                          {j.job_type}
+                          {jobTypeLabel[j.job_type] || j.job_type}
                           {j.source_title ? ` · ${j.source_title}` : ''}
                         </span>
                         <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium border shrink-0 ${statusStyle}`}>
-                          {j.status}
+                          {statusLabel[j.status] || j.status}
                         </span>
                       </div>
                       {j.message && <div className="text-[var(--ink-secondary)] leading-relaxed">{j.message}</div>}

@@ -174,8 +174,14 @@ async def ingest_offline_upload(
 
     now = utc_now()
     entry_ids_created_or_updated: list[str] = []
+    entry_ids_needing_embeddings: list[str] = []
     preserved_total = 0
     changed_total = 0
+
+    if existing_source_id:
+        from backend.services.translator import translation_manager
+
+        await translation_manager.cancel_source(existing_source_id)
 
     with get_db() as conn:
         orig_blob_sha = save_blob(conn, data, original_filename=filename)
@@ -238,11 +244,15 @@ async def ingest_offline_upload(
             ).hexdigest()
 
             existing_entry = conn.execute(
-                "SELECT id FROM entries WHERE source_id = ? AND path = ?",
+                "SELECT id, content_hash FROM entries WHERE source_id = ? AND path = ?",
                 (source_id, draft.path),
             ).fetchone()
             if existing_entry:
                 entry_id = existing_entry["id"]
+                existing_blk_cnt = conn.execute(
+                    "SELECT COUNT(*) FROM blocks WHERE entry_id = ?",
+                    (entry_id,),
+                ).fetchone()[0]
                 conn.execute(
                     """
                     UPDATE entries
@@ -262,6 +272,10 @@ async def ingest_offline_upload(
                         entry_id,
                     ),
                 )
+                if existing_entry["content_hash"] == entry_hash and existing_blk_cnt == len(draft.blocks):
+                    preserved_total += existing_blk_cnt
+                    entry_ids_created_or_updated.append(entry_id)
+                    continue
             else:
                 entry_id = new_id()
                 conn.execute(
@@ -287,16 +301,30 @@ async def ingest_offline_upload(
                     ),
                 )
 
-            p_cnt, c_cnt = upsert_entry_blocks_preserving_state(conn, entry_id, draft.blocks)
+            changed_ids: list[str] = []
+            p_cnt, c_cnt = upsert_entry_blocks_preserving_state(
+                conn, entry_id, draft.blocks, changed_block_ids_out=changed_ids
+            )
             preserved_total += p_cnt
             changed_total += c_cnt
-            await refine_entry_block_languages(conn, entry_id, effective_lang_mode, user_id=user_id)
+            if p_cnt > 0:
+                await refine_entry_block_languages(
+                    conn,
+                    entry_id,
+                    effective_lang_mode,
+                    user_id=user_id,
+                    only_block_ids=set(changed_ids),
+                )
+            else:
+                await refine_entry_block_languages(conn, entry_id, effective_lang_mode, user_id=user_id)
             entry_ids_created_or_updated.append(entry_id)
+            if c_cnt > 0:
+                entry_ids_needing_embeddings.append(entry_id)
 
         source_row = conn.execute("SELECT * FROM sources WHERE id = ?", (source_id,)).fetchone()
 
     if schedule_embeddings:
-        for eid in entry_ids_created_or_updated:
+        for eid in entry_ids_needing_embeddings:
             asyncio.create_task(embed_blocks_for_entry(eid, user_id=user_id, content_kinds=("original",)))
 
     return {

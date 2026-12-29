@@ -114,6 +114,7 @@ def upsert_entry_blocks_preserving_state(
     conn: sqlite3.Connection,
     entry_id: str,
     blocks: list[BlockDraft],
+    changed_block_ids_out: list[str] | None = None,
 ) -> tuple[int, int]:
     """
     Replace an entry's blocks while preserving existing block IDs (and therefore translations,
@@ -196,6 +197,8 @@ def upsert_entry_blocks_preserving_state(
                     now,
                 ),
             )
+            if changed_block_ids_out is not None:
+                changed_block_ids_out.append(bid)
             changed += 1
 
     reindex_entry_fts(conn, entry_id)
@@ -345,15 +348,38 @@ async def fetch_entry_content(
         await localize_block_images(conn, page.blocks, client=client)
         _rewrite_internal_links(conn, source, page.blocks)
         new_hash = _compute_entry_hash(page.blocks)
+        existing_block_count = conn.execute(
+            "SELECT COUNT(*) FROM blocks WHERE entry_id = ?",
+            (entry_id,),
+        ).fetchone()[0]
 
-        if not force and entry["status"] == "fetched" and entry["content_hash"] == new_hash:
+        if (
+            entry["status"] == "fetched"
+            and entry["content_hash"] == new_hash
+            and existing_block_count == len(page.blocks)
+        ):
+            new_title = page.title.strip() if page.title and page.title != entry["source_url"] else entry["title"]
             conn.execute(
-                "UPDATE entries SET etag = ?, last_modified = ?, fetched_at = ?, updated_at = ? WHERE id = ?",
-                (page.etag, page.last_modified, now, now, entry_id),
+                "UPDATE entries SET title = ?, etag = ?, last_modified = ?, fetched_at = ?, updated_at = ? WHERE id = ?",
+                (new_title, page.etag, page.last_modified, now, now, entry_id),
             )
-            return {"status": "fetched", "changed": False}
+            return {
+                "status": "fetched",
+                "changed": False,
+                "preserved_blocks": len(page.blocks),
+                "changed_blocks": 0,
+            }
 
-        preserved, changed = upsert_entry_blocks_preserving_state(conn, entry_id, page.blocks)
+    # Content changed: cancel any in-flight entry translation so stale block IDs are not translated
+    from backend.services.translator import translation_manager
+
+    await translation_manager.cancel_entry(entry_id, mark_paused=False)
+
+    changed_block_ids: list[str] = []
+    with get_db() as conn:
+        preserved, changed = upsert_entry_blocks_preserving_state(
+            conn, entry_id, page.blocks, changed_block_ids_out=changed_block_ids
+        )
         new_title = page.title.strip() if page.title and page.title != entry["source_url"] else entry["title"]
         conn.execute(
             """
@@ -364,12 +390,21 @@ async def fetch_entry_content(
             """,
             (new_title, page.etag, page.last_modified, new_hash, now, now, entry_id),
         )
-        await refine_entry_block_languages(conn, entry_id, source["language_mode"], user_id=user_id)
+        if preserved > 0:
+            await refine_entry_block_languages(
+                conn,
+                entry_id,
+                source["language_mode"],
+                user_id=user_id,
+                only_block_ids=set(changed_block_ids),
+            )
+        else:
+            await refine_entry_block_languages(conn, entry_id, source["language_mode"], user_id=user_id)
 
-    if schedule_embeddings:
+    if schedule_embeddings and changed > 0:
         asyncio.create_task(embed_blocks_for_entry(entry_id, user_id=user_id, content_kinds=("original",)))
 
-    return {"status": "fetched", "changed": True, "preserved_blocks": preserved, "changed_blocks": changed}
+    return {"status": "fetched", "changed": changed > 0 or preserved != existing_block_count, "preserved_blocks": preserved, "changed_blocks": changed}
 
 
 async def sync_source_full(source_id: str, job_id: str | None = None, user_id: str | None = None) -> dict[str, int]:

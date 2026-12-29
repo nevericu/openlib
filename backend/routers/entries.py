@@ -15,6 +15,7 @@ from backend.services.translator import (
     save_manual_translation_edit,
     stream_entry_translations,
     translate_block_once,
+    translation_manager,
 )
 
 router = APIRouter(prefix="/api", tags=["entries"])
@@ -48,6 +49,7 @@ async def get_entry(
 
     with get_db() as conn:
         entry, source = assert_can_view_entry(conn, entry_id, user)
+        translation_status = translation_manager.get_entry_status(conn, entry_id)
         blocks = conn.execute(
             """
             SELECT b.*,
@@ -114,7 +116,9 @@ async def get_entry(
         d = dict(b)
         d["meta"] = json.loads(d.pop("meta_json", "{}") or "{}")
         d["is_stale_translation"] = bool(
-            d["shared_translation"] and d["translation_hash"] and d["translation_hash"] != d["content_hash"]
+            (d["shared_translation"] or "").strip()
+            and d["translation_hash"]
+            and d["translation_hash"] != d["content_hash"]
         )
         formatted_blocks.append(d)
 
@@ -140,6 +144,7 @@ async def get_entry(
         "next_entry": next_entry,
         "sync_info": sync_info,
         "sync_error": sync_error,
+        "translation_status": translation_status,
     }
 
 
@@ -156,17 +161,43 @@ async def refresh_entry(entry_id: str, user: CurrentUser = Depends(get_current_u
     return {"ok": True, "sync_info": info}
 
 
+@router.get("/entries/{entry_id}/translate/status")
+def get_entry_translation_status(entry_id: str, user: CurrentUser = Depends(get_current_user)) -> dict:
+    with get_db() as conn:
+        assert_can_view_entry(conn, entry_id, user)
+        status = translation_manager.get_entry_status(conn, entry_id)
+    return {"translation_status": status}
+
+
+@router.post("/entries/{entry_id}/translate/cancel")
+async def cancel_entry_translation(entry_id: str, user: CurrentUser = Depends(get_current_user)) -> dict:
+    with get_db() as conn:
+        assert_can_view_entry(conn, entry_id, user)
+    res = await translation_manager.cancel_entry(entry_id, mark_paused=True)
+    with get_db() as conn:
+        status = translation_manager.get_entry_status(conn, entry_id)
+    return {"ok": True, **res, "translation_status": status}
+
+
 @router.get("/entries/{entry_id}/translate/stream")
 async def stream_translate_entry(
     entry_id: str,
     force: bool = False,
+    since: str | None = None,
+    attach_only: bool = False,
     user: CurrentUser = Depends(get_current_user),
 ) -> StreamingResponse:
     with get_db() as conn:
         assert_can_view_entry(conn, entry_id, user)
 
     async def event_gen():
-        async for ev in stream_entry_translations(entry_id, user=user, force=force):
+        async for ev in stream_entry_translations(
+            entry_id,
+            user=user,
+            force=force,
+            since=since,
+            attach_only=attach_only,
+        ):
             yield _format_sse(ev["event"], ev["data"])
 
     return StreamingResponse(

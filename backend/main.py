@@ -11,6 +11,7 @@ from backend.config import settings
 from backend.db.connection import init_db
 from backend.routers import auth, entries, reading, search_rag, settings as settings_router, shelves, sources, transfer
 from backend.services.scheduler import start_scheduler, stop_scheduler
+from backend.services.translator import translation_manager
 
 
 @asynccontextmanager
@@ -20,6 +21,7 @@ async def lifespan(_: FastAPI):
     try:
         yield
     finally:
+        await translation_manager.shutdown()
         await stop_scheduler()
 
 

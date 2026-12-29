@@ -70,7 +70,25 @@ export interface EntryListItem {
   read_status: 'unread' | 'reading' | 'done';
   is_bookmarked: number | boolean;
   block_count: number;
+  translatable_block_count?: number;
   translated_block_count: number;
+  is_translating?: boolean;
+}
+
+export interface TranslationStatus {
+  status: 'idle' | 'running' | 'completed' | 'paused' | 'failed';
+  is_running: boolean;
+  total_translatable: number;
+  translated_count: number;
+  pending_count: number;
+  stale_count: number;
+  remaining_count: number;
+  active_block_id: string | null;
+  failed_block_ids: string[];
+  last_error: string | null;
+  force_mode: boolean;
+  job_id: string | null;
+  snapshot_at: string;
 }
 
 export interface BlockItem {
@@ -151,6 +169,7 @@ export interface EntryDetailResponse {
   next_entry: { id: string; title: string } | null;
   sync_info: Record<string, any> | null;
   sync_error: string | null;
+  translation_status?: TranslationStatus;
 }
 
 export interface SearchHit {

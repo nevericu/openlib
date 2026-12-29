@@ -122,6 +122,25 @@ async def _scheduler_loop() -> None:
 
 def start_scheduler() -> None:
     global _scheduler_task
+    # Mark orphaned running/queued jobs from previous process restarts as interrupted
+    if not _active_tasks:
+        try:
+            with get_db() as conn:
+                conn.execute(
+                    """
+                    UPDATE background_jobs
+                    SET status = 'failed',
+                        message = CASE
+                            WHEN message != '' THEN message || '（服务重启中断，重新进入可增量继续）'
+                            ELSE '服务重启导致任务中断，重新进入可增量继续'
+                        END,
+                        updated_at = ?
+                    WHERE status IN ('queued', 'running')
+                    """,
+                    (utc_now(),),
+                )
+        except Exception as exc:
+            logger.debug("Skipping orphan job cleanup on startup: %s", exc)
     if _scheduler_task is None or _scheduler_task.done():
         _scheduler_task = asyncio.create_task(_scheduler_loop())
 
