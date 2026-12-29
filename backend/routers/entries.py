@@ -17,6 +17,7 @@ from backend.services.translator import (
     translate_block_once,
     translation_manager,
 )
+from backend.services.web_search import resolve_web_search_config
 
 router = APIRouter(prefix="/api", tags=["entries"])
 
@@ -50,6 +51,7 @@ async def get_entry(
     with get_db() as conn:
         entry, source = assert_can_view_entry(conn, entry_id, user)
         translation_status = translation_manager.get_entry_status(conn, entry_id)
+        web_cfg = resolve_web_search_config(conn, user.id)
         blocks = conn.execute(
             """
             SELECT b.*,
@@ -145,6 +147,8 @@ async def get_entry(
         "sync_info": sync_info,
         "sync_error": sync_error,
         "translation_status": translation_status,
+        "can_manage_source": (user.is_admin if source["scope"] == "public" else source["owner_id"] == user.id),
+        "web_search_enabled": web_cfg.is_configured,
     }
 
 

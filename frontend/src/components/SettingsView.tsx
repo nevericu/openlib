@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Cpu, KeyRound, Palette, Plus, Shield, Tag as TagIcon, Trash2, Users } from 'lucide-react';
+import { Check, Cpu, Globe, KeyRound, Palette, Plus, Shield, Tag as TagIcon, Trash2, Users } from 'lucide-react';
 import { api } from '../api/client';
 import {
   FONT_SIZE_MAP,
@@ -10,7 +10,7 @@ import {
   type ThemeMode,
   usePreferences,
 } from '../hooks/usePreferences';
-import type { SettingsState, Tag, User } from '../types';
+import type { SettingsState, Tag, User, WebSearchProvider } from '../types';
 import { OpenLibBrand } from './OpenLibLogo';
 
 interface Props {
@@ -22,11 +22,43 @@ interface Props {
 type RoleKey = 'translation' | 'chat' | 'embedding';
 type RoleForm = Record<RoleKey, { base_url: string; api_key: string; model: string; clear_api_key?: boolean }>;
 
+interface WebSearchForm {
+  enabled: 'inherit' | 'on' | 'off';
+  provider: WebSearchProvider;
+  base_url: string;
+  api_key: string;
+  max_results: string;
+}
+
 const emptyRoleForm = (): RoleForm => ({
   translation: { base_url: '', api_key: '', model: '' },
   chat: { base_url: '', api_key: '', model: '' },
   embedding: { base_url: '', api_key: '', model: '' },
 });
+
+const emptySysWebForm = (): WebSearchForm => ({
+  enabled: 'on',
+  provider: 'builtin',
+  base_url: '',
+  api_key: '',
+  max_results: '4',
+});
+
+const emptyUserWebForm = (): WebSearchForm => ({
+  enabled: 'inherit',
+  provider: '',
+  base_url: '',
+  api_key: '',
+  max_results: '',
+});
+
+const WEB_PROVIDER_OPTIONS: { id: WebSearchProvider; label: string; needsKey?: boolean; needsUrl?: boolean; urlPlaceholder?: string }[] = [
+  { id: 'builtin', label: '内置免 Key（Wikipedia + DuckDuckGo）' },
+  { id: 'tavily', label: 'Tavily Search API', needsKey: true, urlPlaceholder: 'https://api.tavily.com（可留空）' },
+  { id: 'brave', label: 'Brave Search API', needsKey: true, urlPlaceholder: 'https://api.search.brave.com/res/v1/web/search（可留空）' },
+  { id: 'serper', label: 'Serper (Google Search API)', needsKey: true, urlPlaceholder: 'https://google.serper.dev/search（可留空）' },
+  { id: 'searxng', label: '自建 SearXNG 实例', needsUrl: true, urlPlaceholder: 'https://searx.example.com（必填）' },
+];
 
 const ROLE_LABELS: Record<RoleKey, { title: string; hint: string }> = {
   translation: { title: '翻译模型（英文 / 文言文 → 现代白话）', hint: '如 deepseek-chat、gpt-4o-mini、qwen2.5:14b' },
@@ -42,6 +74,8 @@ export const SettingsView: React.FC<Props> = ({ user, tags, onTagsChanged }) => 
   const [state, setState] = useState<SettingsState | null>(null);
   const [sysForm, setSysForm] = useState<RoleForm>(emptyRoleForm());
   const [userForm, setUserForm] = useState<RoleForm>(emptyRoleForm());
+  const [sysWebForm, setSysWebForm] = useState<WebSearchForm>(emptySysWebForm());
+  const [userWebForm, setUserWebForm] = useState<WebSearchForm>(emptyUserWebForm());
   const [notice, setNotice] = useState('');
 
   // Admin user management
@@ -71,6 +105,32 @@ export const SettingsView: React.FC<Props> = ({ user, tags, onTagsChanged }) => 
       chat: { base_url: res.user_llm_override.chat.base_url, api_key: '', model: res.user_llm_override.chat.model },
       embedding: { base_url: res.user_llm_override.embedding.base_url, api_key: '', model: res.user_llm_override.embedding.model },
     });
+    if (res.system_web_search) {
+      setSysWebForm({
+        enabled: res.system_web_search.enabled === false ? 'off' : 'on',
+        provider: res.system_web_search.provider || 'builtin',
+        base_url: res.system_web_search.base_url || '',
+        api_key: '',
+        max_results: String(res.system_web_search.max_results ?? 4),
+      });
+    }
+    if (res.user_web_search_override) {
+      setUserWebForm({
+        enabled:
+          res.user_web_search_override.enabled === null
+            ? 'inherit'
+            : res.user_web_search_override.enabled
+            ? 'on'
+            : 'off',
+        provider: res.user_web_search_override.provider || '',
+        base_url: res.user_web_search_override.base_url || '',
+        api_key: '',
+        max_results:
+          res.user_web_search_override.max_results != null
+            ? String(res.user_web_search_override.max_results)
+            : '',
+      });
+    }
     if (user.role === 'admin') {
       const ures = await api.get<{ users: User[]; allow_registration: boolean }>('/api/auth/users');
       setUsers(ures.users);
@@ -98,6 +158,32 @@ export const SettingsView: React.FC<Props> = ({ user, tags, onTagsChanged }) => 
     e.preventDefault();
     await api.put('/api/settings/user-llm', userForm);
     flash('个人 LLM 覆盖配置已保存');
+    await load();
+  };
+
+  const saveSysWebSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await api.put('/api/settings/system-web-search', {
+      enabled: sysWebForm.enabled === 'on',
+      provider: sysWebForm.provider || 'builtin',
+      base_url: sysWebForm.base_url.trim(),
+      api_key: sysWebForm.api_key.trim(),
+      max_results: Number(sysWebForm.max_results) || 4,
+    });
+    flash('系统默认联网查证配置已保存');
+    await load();
+  };
+
+  const saveUserWebSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await api.put('/api/settings/user-web-search', {
+      enabled: userWebForm.enabled === 'inherit' ? null : userWebForm.enabled === 'on',
+      provider: userWebForm.provider,
+      base_url: userWebForm.base_url.trim(),
+      api_key: userWebForm.api_key.trim(),
+      max_results: userWebForm.max_results ? Number(userWebForm.max_results) : null,
+    });
+    flash('个人联网查证覆盖配置已保存');
     await load();
   };
 
@@ -216,6 +302,18 @@ export const SettingsView: React.FC<Props> = ({ user, tags, onTagsChanged }) => 
               sqlite-vec: {state?.vec_available ? '已启用' : '未启用'}
               {state?.embedding_dim ? ` · ${state.embedding_dim}d` : ''}
             </span>
+            {state?.effective_web_search && (
+              <span
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-medium border ${
+                  state.effective_web_search.configured
+                    ? 'bg-[var(--status-success-bg)] text-[var(--status-success-ink)] border-[var(--status-success-border)]'
+                    : 'bg-[var(--bg-subtle)] text-[var(--ink-muted)] border-[var(--border-subtle)]'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+                联网查证: {state.effective_web_search.configured ? state.effective_web_search.provider : '已关闭/未配置'}
+              </span>
+            )}
           </div>
         </div>
 
@@ -374,6 +472,187 @@ export const SettingsView: React.FC<Props> = ({ user, tags, onTagsChanged }) => 
               </button>
             </div>
             {renderRoleInputs(userForm, setUserForm, state.user_llm_override)}
+          </form>
+        )}
+
+        {/* Admin: System Web Grounding Config */}
+        {user.role === 'admin' && state?.system_web_search && (
+          <form onSubmit={saveSysWebSearch} className="sl-card p-5 sm:p-6 rounded-2xl space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
+                  <Globe className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="font-semibold text-[15px] text-[var(--ink-primary)]">全站联网查证配置（管理员）</h2>
+                  <p className="text-xs text-[var(--ink-muted)]">
+                    用于划词速查与问答按需联网；公共书库默认按需启用，个人空间私有书源默认离线需手动点开
+                  </p>
+                </div>
+              </div>
+              <button type="submit" className="px-4 py-2 rounded-xl sl-btn-primary text-xs font-medium shrink-0">
+                保存联网配置
+              </button>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-3.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex items-center gap-2 font-medium text-[var(--ink-primary)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={sysWebForm.enabled === 'on'}
+                    onChange={(e) => setSysWebForm({ ...sysWebForm, enabled: e.target.checked ? 'on' : 'off' })}
+                    className="rounded accent-indigo-600"
+                  />
+                  <span>启用全站联网查证总开关</span>
+                </label>
+                {state.system_web_search.has_api_key && (
+                  <span className="text-[11px] font-medium text-[var(--status-success-ink)] bg-[var(--status-success-bg)] border border-[var(--status-success-border)] px-2.5 py-0.5 rounded-full">
+                    已存 Key: {state.system_web_search.api_key_masked}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                <div className="md:col-span-2 space-y-1">
+                  <label className="block text-[11px] font-medium text-[var(--ink-muted)]">默认搜索源</label>
+                  <select
+                    value={sysWebForm.provider}
+                    onChange={(e) => setSysWebForm({ ...sysWebForm, provider: e.target.value as WebSearchProvider })}
+                    className="w-full px-3 py-2 text-base sm:text-xs rounded-xl sl-input"
+                  >
+                    {WEB_PROVIDER_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium text-[var(--ink-muted)]">单次最多返回条数</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={8}
+                    value={sysWebForm.max_results}
+                    onChange={(e) => setSysWebForm({ ...sysWebForm, max_results: e.target.value })}
+                    className="w-full px-3 py-2 text-base sm:text-xs rounded-xl sl-input"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium text-[var(--ink-muted)]">API Key（可选）</label>
+                  <input
+                    type="password"
+                    value={sysWebForm.api_key}
+                    onChange={(e) => setSysWebForm({ ...sysWebForm, api_key: e.target.value })}
+                    placeholder={state.system_web_search.has_api_key ? '留空保持当前 Key' : '内置源无需填写'}
+                    disabled={sysWebForm.provider === 'builtin'}
+                    className="w-full px-3 py-2 text-base sm:text-xs rounded-xl sl-input disabled:opacity-50"
+                  />
+                </div>
+              </div>
+
+              {sysWebForm.provider !== 'builtin' && (
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium text-[var(--ink-muted)]">
+                    自定义端点 Base URL（SearXNG 必填，其余可留空使用官方地址）
+                  </label>
+                  <input
+                    value={sysWebForm.base_url}
+                    onChange={(e) => setSysWebForm({ ...sysWebForm, base_url: e.target.value })}
+                    placeholder={
+                      WEB_PROVIDER_OPTIONS.find((o) => o.id === sysWebForm.provider)?.urlPlaceholder || ''
+                    }
+                    className="w-full px-3 py-2 text-base sm:text-xs rounded-xl sl-input"
+                  />
+                </div>
+              )}
+            </div>
+          </form>
+        )}
+
+        {/* Personal Web Grounding Override */}
+        {state && (
+          <form onSubmit={saveUserWebSearch} className="sl-card p-5 sm:p-6 rounded-2xl space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
+                  <Globe className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="font-semibold text-[15px] text-[var(--ink-primary)]">个人联网查证覆盖（选填）</h2>
+                  <p className="text-xs text-[var(--ink-muted)]">
+                    留空自动继承系统默认源（当前生效：{state.effective_web_search.configured ? state.effective_web_search.provider : '已关闭'}）
+                  </p>
+                </div>
+              </div>
+              <button type="submit" className="px-4 py-2 rounded-xl sl-btn-primary text-xs font-medium shrink-0">
+                保存个人联网配置
+              </button>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-medium text-[var(--ink-muted)]">个人开关：</span>
+                  <select
+                    value={userWebForm.enabled}
+                    onChange={(e) => setUserWebForm({ ...userWebForm, enabled: e.target.value as any })}
+                    className="px-2.5 py-1.5 text-base sm:text-xs rounded-lg sl-input"
+                  >
+                    <option value="inherit">跟随系统默认</option>
+                    <option value="on">个人允许联网</option>
+                    <option value="off">个人完全禁用联网</option>
+                  </select>
+                </div>
+                {state.user_web_search_override.has_api_key && (
+                  <span className="text-[11px] font-medium text-[var(--status-success-ink)] bg-[var(--status-success-bg)] border border-[var(--status-success-border)] px-2.5 py-0.5 rounded-full">
+                    已存个人 Key: {state.user_web_search_override.api_key_masked}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium text-[var(--ink-muted)]">个人搜索源覆盖</label>
+                  <select
+                    value={userWebForm.provider}
+                    onChange={(e) => setUserWebForm({ ...userWebForm, provider: e.target.value as WebSearchProvider })}
+                    className="w-full px-3 py-2 text-base sm:text-xs rounded-xl sl-input"
+                  >
+                    <option value="">继承系统默认</option>
+                    {WEB_PROVIDER_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium text-[var(--ink-muted)]">个人 API Key</label>
+                  <input
+                    type="password"
+                    value={userWebForm.api_key}
+                    onChange={(e) => setUserWebForm({ ...userWebForm, api_key: e.target.value })}
+                    placeholder={state.user_web_search_override.has_api_key ? '留空保持当前 Key' : '留空继承系统'}
+                    className="w-full px-3 py-2 text-base sm:text-xs rounded-xl sl-input"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium text-[var(--ink-muted)]">个人 Base URL</label>
+                  <input
+                    value={userWebForm.base_url}
+                    onChange={(e) => setUserWebForm({ ...userWebForm, base_url: e.target.value })}
+                    placeholder="SearXNG 地址或留空"
+                    className="w-full px-3 py-2 text-base sm:text-xs rounded-xl sl-input"
+                  />
+                </div>
+              </div>
+            </div>
           </form>
         )}
 

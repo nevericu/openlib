@@ -25,12 +25,10 @@ import {
   RefreshCw,
   RotateCcw,
   Rows3,
-  Send,
   Sparkles,
   SplitSquareVertical,
   Square,
   Star,
-  Trash2,
   Unlink2,
   X,
 } from 'lucide-react';
@@ -48,9 +46,24 @@ import {
   type ThemeMode,
   usePreferences,
 } from '../hooks/usePreferences';
-import type { Annotation, BlockItem, Citation, EntryDetailResponse, RagMessage, Tag, User } from '../types';
+import type {
+  Annotation,
+  BlockItem,
+  Citation,
+  EntryDetailResponse,
+  RagMessage,
+  RagSession,
+  SelectionAnchor,
+  Tag,
+  User,
+  WebSource,
+} from '../types';
 import { alignBilingualBlock, type AlignedPair } from '../utils/bilingualAlign';
-import { renderLatexToHtml, renderMarkdownRich } from '../utils/render';
+import { renderCodeWithHighlights, renderLatexToHtml, renderMarkdownRich } from '../utils/render';
+import { QuickLookupCard } from './QuickLookupCard';
+import { ReaderAnnotationsDrawer } from './ReaderAnnotationsDrawer';
+import { ReaderRagDrawer, type ReaderRagScope, type ReaderWebMode } from './ReaderRagDrawer';
+import { SelectionToolbar } from './SelectionToolbar';
 
 type DrawerTab = 'none' | 'toc' | 'annotations' | 'summary' | 'rag';
 
@@ -74,6 +87,11 @@ interface PendingHighlight {
   startOffset: number;
   endOffset: number;
   rect: { top: number; left: number };
+}
+
+interface SelectionCapture {
+  anchor: SelectionAnchor;
+  rect: { top: number; left: number; bottom: number; centerX: number };
 }
 
 export const BilingualReader: React.FC<Props> = ({
@@ -179,17 +197,21 @@ export const BilingualReader: React.FC<Props> = ({
   // Entry-scoped RAG chat
   const [ragSessionId, setRagSessionId] = useState<string | null>(null);
   const [ragMessages, setRagMessages] = useState<RagMessage[]>([]);
-  const [ragQuestion, setRagQuestion] = useState('');
   const [ragStreaming, setRagStreaming] = useState(false);
-  const ragEndRef = useRef<HTMLDivElement | null>(null);
+  const [ragScope, setRagScope] = useState<ReaderRagScope>('entry');
+  const [ragWebMode, setRagWebMode] = useState<ReaderWebMode>('off');
+  const [ragAnchor, setRagAnchor] = useState<SelectionAnchor | null>(null);
 
   // PDF preview
   const [showPdf, setShowPdf] = useState(false);
 
-  // Highlight selection popover
+  // Selection toolbar, ephemeral Quick Lookup card, and Highlight popover
+  const [selectionToolbar, setSelectionToolbar] = useState<SelectionCapture | null>(null);
+  const [quickLookup, setQuickLookup] = useState<SelectionCapture | null>(null);
   const [pendingHl, setPendingHl] = useState<PendingHighlight | null>(null);
   const [hlNote, setHlNote] = useState('');
   const [hlColor, setHlColor] = useState<'yellow' | 'green' | 'blue' | 'pink'>('yellow');
+  const [focusEditAnnId, setFocusEditAnnId] = useState<string | null>(null);
 
   const [readStatus, setReadStatus] = useState<'unread' | 'reading' | 'done'>('unread');
   const [isBookmarked, setIsBookmarked] = useState(false);
@@ -573,6 +595,11 @@ export const BilingualReader: React.FC<Props> = ({
     setBlockErrors({});
     setRagSessionId(null);
     setRagMessages([]);
+    setRagScope('entry');
+    setRagAnchor(null);
+    setSelectionToolbar(null);
+    setQuickLookup(null);
+    setPendingHl(null);
     setShowPdf(false);
     setScrollProgress(0);
     setActiveBlockId(null);
@@ -587,6 +614,31 @@ export const BilingualReader: React.FC<Props> = ({
       setSummaryMd(res.entry.summary_md);
       setReadStatus(res.progress.status);
       setIsBookmarked(res.is_bookmarked);
+
+      // Privacy default (ADR 0007): Public Library defaults to auto web grounding; Personal Space defaults to offline
+      const webEnabled = Boolean(res.web_search_enabled);
+      setRagWebMode(webEnabled && res.source.scope === 'public' ? 'auto' : 'off');
+
+      // Auto-resume the latest entry-scoped RAG session for this entry
+      api
+        .get<{ sessions: RagSession[] }>(
+          `/api/rag/sessions?scope_type=entry&scope_id=${encodeURIComponent(entryId)}&limit=1`
+        )
+        .then(async (sRes) => {
+          if (!mountedRef.current || seq !== loadSeqRef.current) return;
+          if (sRes.sessions && sRes.sessions.length > 0) {
+            const latest = sRes.sessions[0];
+            const detail = await api.get<{ session: RagSession; messages: RagMessage[] }>(
+              `/api/rag/sessions/${latest.id}`
+            );
+            if (!mountedRef.current || seq !== loadSeqRef.current) return;
+            setRagSessionId(latest.id);
+            setRagMessages(detail.messages || []);
+          }
+        })
+        .catch(() => {
+          // silent fallback
+        });
 
       if (focusBlockId) {
         scrollToBlock(focusBlockId);
@@ -647,10 +699,16 @@ export const BilingualReader: React.FC<Props> = ({
   }, [focusBlockId]);
 
   useEffect(() => {
-    if (drawerTab === 'rag' && ragMessages.length > 0) {
-      ragEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [ragMessages, drawerTab]);
+    if (!selectionToolbar) return;
+    const onSelectionChange = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.toString().trim()) {
+        setSelectionToolbar(null);
+      }
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => document.removeEventListener('selectionchange', onSelectionChange);
+  }, [selectionToolbar]);
 
   const handleForceRefresh = async () => {
     setRefreshing(true);
@@ -767,9 +825,14 @@ export const BilingualReader: React.FC<Props> = ({
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed) return;
     const quote = sel.toString().trim();
-    if (quote.length < 2) return;
+    if (!quote) return;
+    const hasCjk = /[\u4e00-\u9fff\u3400-\u4dbf]/.test(quote);
+    if (hasCjk ? quote.length < 1 : quote.length < 2) return;
+
     const range = sel.getRangeAt(0);
     const rect = range.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return;
+
     const fullText = side === 'original' ? block.raw_text : block.effective_translation || '';
     const idx = fullText.indexOf(quote);
     const startOffset = idx >= 0 ? idx : 0;
@@ -777,22 +840,47 @@ export const BilingualReader: React.FC<Props> = ({
     const prefix = idx >= 0 ? fullText.slice(Math.max(0, idx - 32), idx) : '';
     const suffix = idx >= 0 ? fullText.slice(endOffset, endOffset + 32) : '';
 
+    setPendingHl(null);
+    setQuickLookup(null);
+    setSelectionToolbar({
+      anchor: {
+        entry_id: entryId,
+        block_id: block.id,
+        side,
+        quote_text: quote,
+        prefix_context: prefix,
+        suffix_context: suffix,
+        start_offset: startOffset,
+        end_offset: endOffset,
+      },
+      rect: {
+        top: rect.top,
+        left: rect.left,
+        bottom: rect.bottom,
+        centerX: rect.left + rect.width / 2,
+      },
+    });
+  };
+
+  const openManualAnnotationForm = (capture: SelectionCapture) => {
     const popoverW = 304;
     const popoverH = 210;
     const top =
-      rect.top > popoverH + 24
-        ? rect.top - popoverH - 12
-        : Math.min(window.innerHeight - popoverH - 16, rect.bottom + 12);
-    const left = Math.min(window.innerWidth - popoverW - 12, Math.max(12, rect.left));
+      capture.rect.top > popoverH + 24
+        ? capture.rect.top - popoverH - 12
+        : Math.min(window.innerHeight - popoverH - 16, capture.rect.bottom + 12);
+    const left = Math.min(window.innerWidth - popoverW - 12, Math.max(12, capture.rect.left));
 
+    setSelectionToolbar(null);
+    setQuickLookup(null);
     setPendingHl({
-      blockId: block.id,
-      side,
-      quote,
-      prefix,
-      suffix,
-      startOffset,
-      endOffset,
+      blockId: capture.anchor.block_id || '',
+      side: capture.anchor.side,
+      quote: capture.anchor.quote_text,
+      prefix: capture.anchor.prefix_context,
+      suffix: capture.anchor.suffix_context,
+      startOffset: capture.anchor.start_offset,
+      endOffset: capture.anchor.end_offset,
       rect: { top, left },
     });
     setHlNote('');
@@ -802,7 +890,7 @@ export const BilingualReader: React.FC<Props> = ({
     if (!pendingHl) return;
     const res = await api.post<{ annotation: Annotation }>('/api/annotations', {
       entry_id: entryId,
-      block_id: pendingHl.blockId,
+      block_id: pendingHl.blockId || null,
       side: pendingHl.side,
       quote_text: pendingHl.quote,
       prefix_context: pendingHl.prefix,
@@ -816,6 +904,59 @@ export const BilingualReader: React.FC<Props> = ({
     setPendingHl(null);
     window.getSelection()?.removeAllRanges();
     setDrawerTab('annotations');
+  };
+
+  const saveAiAnnotation = async (params: {
+    anchor: SelectionAnchor;
+    mode: 'create' | 'append';
+    existingId?: string;
+    noteMd: string;
+  }): Promise<Annotation | null> => {
+    if (params.mode === 'append' && params.existingId) {
+      const existing = annotations.find((a) => a.id === params.existingId);
+      const mergedNote = existing?.note_md
+        ? `${existing.note_md.trim()}\n\n---\n\n${params.noteMd.trim()}`
+        : params.noteMd.trim();
+      const res = await api.put<{ annotation: Annotation }>(`/api/annotations/${params.existingId}`, {
+        note_md: mergedNote,
+      });
+      setAnnotations((prev) =>
+        prev.map((a) => (a.id === params.existingId ? { ...a, ...res.annotation } : a))
+      );
+      window.getSelection()?.removeAllRanges();
+      return res.annotation;
+    }
+
+    const res = await api.post<{ annotation: Annotation }>('/api/annotations', {
+      entry_id: entryId,
+      block_id: params.anchor.block_id,
+      side: params.anchor.side,
+      quote_text: params.anchor.quote_text,
+      prefix_context: params.anchor.prefix_context || '',
+      suffix_context: params.anchor.suffix_context || '',
+      start_offset: params.anchor.start_offset || 0,
+      end_offset: params.anchor.end_offset || 0,
+      color: 'blue',
+      note_md: params.noteMd.trim(),
+    });
+    setAnnotations((prev) => [...prev, res.annotation]);
+    window.getSelection()?.removeAllRanges();
+    return res.annotation;
+  };
+
+  const updateAnnotation = async (
+    aid: string,
+    patch: { color: Annotation['color']; note_md: string }
+  ) => {
+    const res = await api.put<{ annotation: Annotation }>(`/api/annotations/${aid}`, patch);
+    setAnnotations((prev) => prev.map((a) => (a.id === aid ? { ...a, ...res.annotation } : a)));
+  };
+
+  const openEditSavedAnnotation = (aid: string) => {
+    setQuickLookup(null);
+    setSelectionToolbar(null);
+    setDrawerTab('annotations');
+    setFocusEditAnnId(aid);
   };
 
   const deleteAnnotation = async (aid: string) => {
@@ -835,26 +976,62 @@ export const BilingualReader: React.FC<Props> = ({
     }
   };
 
-  const handleAskEntryRag = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!ragQuestion.trim() || ragStreaming || !data) return;
-    let sid = ragSessionId;
-    if (!sid) {
-      const created = await api.post<{ session: { id: string } }>('/api/rag/sessions', {
-        title: `条目问答：${data.entry.title.slice(0, 40)}`,
-        scope_type: 'entry',
-        scope_id: entryId,
-      });
-      sid = created.session.id;
-      setRagSessionId(sid);
-    }
-    const q = ragQuestion.trim();
-    setRagQuestion('');
+  const ensureEntryRagSession = async (): Promise<string> => {
+    if (ragSessionId) return ragSessionId;
+    const created = await api.post<{ session: { id: string } }>('/api/rag/sessions', {
+      title: `条目问答：${(data?.entry.title || '阅读问答').slice(0, 40)}`,
+      scope_type: 'entry',
+      scope_id: entryId,
+    });
+    setRagSessionId(created.session.id);
+    return created.session.id;
+  };
+
+  const handleNewRagSession = async () => {
+    if (!data) return;
+    const created = await api.post<{ session: { id: string } }>('/api/rag/sessions', {
+      title: `条目问答：${data.entry.title.slice(0, 40)}`,
+      scope_type: 'entry',
+      scope_id: entryId,
+    });
+    setRagSessionId(created.session.id);
+    setRagMessages([]);
+  };
+
+  const handleContinueFromLookup = async (payload: {
+    promptLabel: string;
+    answerMd: string;
+    citations: Citation[];
+    webSources: WebSource[];
+    anchor: SelectionAnchor;
+  }) => {
+    const sid = await ensureEntryRagSession();
+    const res = await api.post<{ messages: RagMessage[] }>(`/api/rag/sessions/${sid}/import-lookup`, {
+      prompt_label: payload.promptLabel,
+      answer_md: payload.answerMd,
+      selection: payload.anchor,
+      citations: payload.citations,
+      web_sources: payload.webSources,
+    });
+    setRagMessages((prev) => [...prev, ...(res.messages || [])]);
+    setRagAnchor(payload.anchor);
+    setQuickLookup(null);
+    setSelectionToolbar(null);
+    setDrawerTab('rag');
+  };
+
+  const handleAskEntryRag = async (rawQuestion: string) => {
+    const q = rawQuestion.trim();
+    if (!q || ragStreaming || !data) return;
+    const sid = await ensureEntryRagSession();
+    const currentAnchor = ragAnchor;
+
     const tempUserMsg: RagMessage = {
       id: `u-${Date.now()}`,
       role: 'user',
       content_md: q,
       citations: [],
+      selection: currentAnchor,
       created_at: new Date().toISOString(),
     };
     const tempAsstId = `a-${Date.now()}`;
@@ -863,20 +1040,43 @@ export const BilingualReader: React.FC<Props> = ({
       role: 'assistant',
       content_md: '',
       citations: [],
+      web_sources: [],
+      selection: currentAnchor,
       created_at: new Date().toISOString(),
     };
     setRagMessages((prev) => [...prev, tempUserMsg, tempAsstMsg]);
     setRagStreaming(true);
 
-    let cites: Citation[] = [];
+    const retrievalScopeId =
+      ragScope === 'entry' ? entryId : ragScope === 'source' ? data.source.id : null;
+
     await consumeSSE(
       `/api/rag/sessions/${sid}/ask`,
-      { method: 'POST', body: JSON.stringify({ question: q }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          question: q,
+          selection: currentAnchor,
+          retrieval_scope_type: ragScope,
+          retrieval_scope_id: retrievalScopeId,
+          web_mode: ragWebMode,
+        }),
+      },
       {
         onEvent: (ev, payload) => {
           if (ev === 'citations') {
-            cites = payload.citations || [];
+            const cites: Citation[] = payload.citations || [];
             setRagMessages((prev) => prev.map((m) => (m.id === tempAsstId ? { ...m, citations: cites } : m)));
+          } else if (ev === 'web_sources') {
+            const wsrcs: WebSource[] = payload.sources || [];
+            const warn: string | null = payload.warning || null;
+            setRagMessages((prev) =>
+              prev.map((m) =>
+                m.id === tempAsstId
+                  ? { ...m, web_sources: wsrcs, meta: { ...(m.meta || {}), web_warning: warn } }
+                  : m
+              )
+            );
           } else if (ev === 'delta') {
             setRagMessages((prev) =>
               prev.map((m) => (m.id === tempAsstId ? { ...m, content_md: m.content_md + payload.content } : m))
@@ -935,6 +1135,9 @@ export const BilingualReader: React.FC<Props> = ({
       return <hr className="border-[var(--border-default)] my-4" />;
     }
     if (block.block_type === 'code') {
+      const codeAnns = annotations.filter(
+        (a) => a.block_id === block.id && a.side === 'original' && !a.is_orphaned
+      );
       return (
         <div className="rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-[var(--code-bg)] my-1">
           {block.meta?.lang && (
@@ -942,8 +1145,13 @@ export const BilingualReader: React.FC<Props> = ({
               {block.meta.lang}
             </div>
           )}
-          <pre className="text-[var(--code-ink)] text-[13px] p-4 overflow-x-auto font-mono leading-relaxed">
-            <code>{block.raw_text}</code>
+          <pre
+            onMouseUp={() => handleSelectionCapture(block, 'original')}
+            onTouchEnd={() => setTimeout(() => handleSelectionCapture(block, 'original'), 80)}
+            onClick={handleRichClick}
+            className="text-[var(--code-ink)] text-[13px] p-4 overflow-x-auto font-mono leading-relaxed"
+          >
+            <code dangerouslySetInnerHTML={{ __html: renderCodeWithHighlights(block.raw_text, codeAnns) }} />
           </pre>
         </div>
       );
@@ -1108,8 +1316,6 @@ export const BilingualReader: React.FC<Props> = ({
     );
   }
 
-  const orphanedAnns = annotations.filter((a) => Boolean(a.is_orphaned));
-  const activeAnns = annotations.filter((a) => !a.is_orphaned);
   const canvasWidthCls =
     isBilingual && activeLayout === 'side-by-side'
       ? CONTENT_WIDTH_MAP[prefs.contentWidth].dual
@@ -1761,6 +1967,8 @@ export const BilingualReader: React.FC<Props> = ({
                               }`}
                             >
                               <div
+                                onMouseUp={() => handleSelectionCapture(block, 'original')}
+                                onTouchEnd={() => setTimeout(() => handleSelectionCapture(block, 'original'), 80)}
                                 onClick={handleRichClick}
                                 className={`prose-block reader-prose ${fontClass}`}
                                 dangerouslySetInnerHTML={{ __html: renderMarkdownRich(pair.original, origAnns) }}
@@ -1869,6 +2077,8 @@ export const BilingualReader: React.FC<Props> = ({
                               }`}
                             >
                               <div
+                                onMouseUp={() => handleSelectionCapture(block, 'translated')}
+                                onTouchEnd={() => setTimeout(() => handleSelectionCapture(block, 'translated'), 80)}
                                 onClick={handleRichClick}
                                 className={`prose-block reader-prose ${fontClass}`}
                                 dangerouslySetInnerHTML={{ __html: renderMarkdownRich(pair.translated, transAnns) }}
@@ -2530,86 +2740,21 @@ export const BilingualReader: React.FC<Props> = ({
 
               {/* Annotations Panel */}
               {drawerTab === 'annotations' && (
-                <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
-                  <p className="text-[var(--ink-muted)] leading-relaxed">
-                    在原文或译文任意位置选中文字，即可创建多色高亮与 Markdown 笔记。
-                  </p>
-
-                  {orphanedAnns.length > 0 && (
-                    <div className="space-y-2.5">
-                      <div className="font-semibold text-[var(--status-warn-ink)] flex items-center gap-1.5">
-                        <AlertTriangle className="w-3.5 h-3.5" /> 原文已变更 · 悬空批注 ({orphanedAnns.length})
-                      </div>
-                      {orphanedAnns.map((ann) => (
-                        <div
-                          key={ann.id}
-                          className="p-3.5 rounded-2xl bg-[var(--status-warn-bg)] border border-[var(--status-warn-border)] space-y-2"
-                        >
-                          <div className="text-[11px] text-[var(--status-warn-ink)] font-medium">
-                            原摘录（{ann.side === 'original' ? '原文侧' : '译文侧'}）
-                          </div>
-                          <blockquote className="border-l-2 border-amber-400 pl-2.5 text-[var(--ink-secondary)] leading-relaxed">
-                            {ann.quote_text}
-                          </blockquote>
-                          {ann.note_md && (
-                            <p className="text-[var(--ink-primary)] whitespace-pre-wrap leading-relaxed">{ann.note_md}</p>
-                          )}
-                          <div className="flex justify-end">
-                            <button
-                              onClick={() => deleteAnnotation(ann.id)}
-                              className="text-[var(--status-danger-ink)] hover:underline"
-                            >
-                              删除
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {activeAnns.length === 0 && orphanedAnns.length === 0 ? (
-                    <div className="text-center py-12 text-[var(--ink-muted)]">暂无批注记录</div>
-                  ) : (
-                    <div className="space-y-3">
-                      {activeAnns.map((ann) => (
-                        <div
-                          key={ann.id}
-                          className="p-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--accent-border)] transition-colors space-y-2 cursor-pointer"
-                          onClick={() => {
-                            if (ann.block_id) {
-                              scrollToBlock(ann.block_id);
-                              if (window.innerWidth < 1280) setDrawerTab('none');
-                            }
-                          }}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--ink-secondary)]">
-                              <span className={`w-2.5 h-2.5 rounded-full swatch-${ann.color}`} />
-                              {ann.side === 'original' ? '原文侧' : '译文侧'}
-                            </span>
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                deleteAnnotation(ann.id);
-                              }}
-                              className="p-1 rounded text-[var(--ink-muted)] hover:text-red-500"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                          <blockquote className="border-l-2 border-[var(--border-strong)] pl-2.5 text-[var(--ink-secondary)] line-clamp-3 leading-relaxed">
-                            {ann.quote_text}
-                          </blockquote>
-                          {ann.note_md && (
-                            <div className="text-[var(--ink-primary)] whitespace-pre-wrap pt-1 leading-relaxed">
-                              {ann.note_md}
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                <ReaderAnnotationsDrawer
+                  annotations={annotations}
+                  focusEditId={focusEditAnnId}
+                  onClearFocusEdit={() => setFocusEditAnnId(null)}
+                  onJumpToBlock={(bid) => {
+                    scrollToBlock(bid);
+                    if (window.innerWidth < 1280) setDrawerTab('none');
+                  }}
+                  onOpenEntry={(eid, bid) => {
+                    onOpenEntry(eid, bid);
+                    if (window.innerWidth < 1280) setDrawerTab('none');
+                  }}
+                  onUpdateAnnotation={updateAnnotation}
+                  onDeleteAnnotation={deleteAnnotation}
+                />
               )}
 
               {/* Summary Panel */}
@@ -2641,72 +2786,33 @@ export const BilingualReader: React.FC<Props> = ({
 
               {/* Scoped Entry RAG Chat Panel */}
               {drawerTab === 'rag' && (
-                <div className="flex-1 flex flex-col overflow-hidden">
-                  <div className="flex-1 overflow-y-auto p-4 space-y-3">
-                    {ragMessages.length === 0 && (
-                      <div className="text-center py-10 space-y-2">
-                        <MessageSquare className="w-8 h-8 text-[var(--ink-faint)] mx-auto" />
-                        <p className="text-xs text-[var(--ink-muted)] leading-relaxed px-4">
-                          针对当前条目提问，回答将附带段落级可点击引用，点击即定位原文。
-                        </p>
-                      </div>
-                    )}
-                    {ragMessages.map((m) => (
-                      <div
-                        key={m.id}
-                        className={`p-3.5 rounded-2xl ${
-                          m.role === 'user'
-                            ? 'bg-[var(--accent)] text-white ml-8'
-                            : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)] mr-4'
-                        }`}
-                      >
-                        {m.role === 'user' ? (
-                          <div className="text-[13.5px] leading-relaxed whitespace-pre-wrap">{m.content_md}</div>
-                        ) : (
-                          <>
-                            <div
-                              className="prose-block text-[13.5px] leading-[1.75] text-[var(--ink-reading)]"
-                              dangerouslySetInnerHTML={{ __html: renderMarkdownRich(m.content_md || '检索与思考中...') }}
-                            />
-                            {m.citations && m.citations.length > 0 && (
-                              <div className="mt-2.5 pt-2.5 border-t border-[var(--border-subtle)] flex flex-wrap gap-1.5">
-                                {m.citations.map((c) => (
-                                  <button
-                                    key={`${c.block_id}-${c.index}`}
-                                    onClick={() => {
-                                      scrollToBlock(c.block_id);
-                                      if (window.innerWidth < 1280) setDrawerTab('none');
-                                    }}
-                                    className="px-2 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--accent-border)] text-[var(--accent-text)] hover:bg-[var(--accent-soft)] text-[11px] font-medium transition-colors"
-                                    title={c.excerpt}
-                                  >
-                                    [{c.index}] 块 #{c.block_index}
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    ))}
-                    <div ref={ragEndRef} />
-                  </div>
-                  <form onSubmit={handleAskEntryRag} className="p-3 border-t border-[var(--border-subtle)] flex gap-2 safe-pb">
-                    <input
-                      value={ragQuestion}
-                      onChange={(e) => setRagQuestion(e.target.value)}
-                      placeholder="向本条目提问..."
-                      className="flex-1 px-3.5 py-2 text-base sm:text-xs rounded-xl sl-input"
-                    />
-                    <button
-                      type="submit"
-                      disabled={ragStreaming || !ragQuestion.trim()}
-                      className="px-3.5 py-2 rounded-xl sl-btn-primary disabled:opacity-45 shrink-0"
-                    >
-                      <Send className="w-4 h-4" />
-                    </button>
-                  </form>
-                </div>
+                <ReaderRagDrawer
+                  entryId={entryId}
+                  sourceScope={data.source.scope}
+                  webSearchEnabled={Boolean(data.web_search_enabled)}
+                  blocks={blocks}
+                  messages={ragMessages}
+                  streaming={ragStreaming}
+                  scope={ragScope}
+                  webMode={ragWebMode}
+                  activeAnchor={ragAnchor}
+                  existingAnnotations={annotations}
+                  onScopeChange={setRagScope}
+                  onWebModeChange={setRagWebMode}
+                  onClearAnchor={() => setRagAnchor(null)}
+                  onNewSession={handleNewRagSession}
+                  onAsk={handleAskEntryRag}
+                  onScrollToBlock={(bid) => {
+                    scrollToBlock(bid);
+                    if (window.innerWidth < 1280) setDrawerTab('none');
+                  }}
+                  onOpenEntry={(eid, bid) => {
+                    onOpenEntry(eid, bid);
+                    if (window.innerWidth < 1280) setDrawerTab('none');
+                  }}
+                  onSaveMessageAsAnnotation={saveAiAnnotation}
+                  onEditSavedAnnotation={openEditSavedAnnotation}
+                />
               )}
             </aside>
           </>
@@ -2760,7 +2866,60 @@ export const BilingualReader: React.FC<Props> = ({
         </div>
       </footer>
 
-      {/* Text-selection Highlight Popover (Bottom floating card on mobile, clamped popover on desktop) */}
+      {/* Compact Floating Selection Toolbar (Stage 1: 速查 · 提问 · 批注 · 复制) */}
+      {selectionToolbar && (
+        <SelectionToolbar
+          quote={selectionToolbar.anchor.quote_text}
+          rect={selectionToolbar.rect}
+          onQuickLookup={() => {
+            setQuickLookup(selectionToolbar);
+            setSelectionToolbar(null);
+          }}
+          onAskAi={() => {
+            setRagAnchor(selectionToolbar.anchor);
+            setSelectionToolbar(null);
+            setQuickLookup(null);
+            setDrawerTab('rag');
+          }}
+          onAnnotate={() => openManualAnnotationForm(selectionToolbar)}
+          onClose={() => setSelectionToolbar(null)}
+        />
+      )}
+
+      {/* Ephemeral Quick Lookup Floating Card (Stage 2A: 划词速查) */}
+      {quickLookup && (
+        <>
+          <div
+            className="fixed inset-0 z-40 bg-black/25 sm:bg-transparent animate-fade-in"
+            onClick={() => setQuickLookup(null)}
+          />
+          <QuickLookupCard
+            entryId={entryId}
+            sourceId={data.source.id}
+            sourceScope={data.source.scope}
+            canManageSource={Boolean(
+              data.can_manage_source ??
+                (data.source.scope === 'public' ? user.role === 'admin' : data.source.owner_id === user.id)
+            )}
+            webSearchEnabled={Boolean(data.web_search_enabled)}
+            anchor={quickLookup.anchor}
+            rect={quickLookup.rect}
+            existingAnnotations={annotations}
+            onClose={() => setQuickLookup(null)}
+            onOpenEntry={onOpenEntry}
+            onScrollToBlock={scrollToBlock}
+            onSaveAnnotation={(p) => saveAiAnnotation({ anchor: quickLookup.anchor, ...p })}
+            onEditSavedAnnotation={openEditSavedAnnotation}
+            onContinueInRag={handleContinueFromLookup}
+            onOpenSettings={() => {
+              setQuickLookup(null);
+              onOpenSettings();
+            }}
+          />
+        </>
+      )}
+
+      {/* Text-selection Highlight Popover (Stage 2B: Manual 批注 form) */}
       {pendingHl && (
         <div
           style={

@@ -114,12 +114,21 @@ def ensure_vec_table(conn: sqlite3.Connection, dim: int) -> bool:
     return True
 
 
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+    cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
 def init_db(db_path: Path | None = None) -> None:
     settings.ensure_dirs()
     schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
     with _db_lock:
         with get_db(db_path) as conn:
             conn.executescript(schema_sql)
+            # Safe additive migrations for existing databases
+            _ensure_column(conn, "user_settings", "web_search_override_json", "TEXT NOT NULL DEFAULT '{}'")
+            _ensure_column(conn, "rag_messages", "meta_json", "TEXT NOT NULL DEFAULT '{}'")
             now = utc_now()
             defaults: dict[str, Any] = {
                 "allow_registration": True,
@@ -127,6 +136,13 @@ def init_db(db_path: Path | None = None) -> None:
                     "translation": {"base_url": "", "api_key": "", "model": ""},
                     "chat": {"base_url": "", "api_key": "", "model": ""},
                     "embedding": {"base_url": "", "api_key": "", "model": ""},
+                },
+                "web_search_config": {
+                    "enabled": True,
+                    "provider": "builtin",
+                    "api_key": "",
+                    "base_url": "",
+                    "max_results": 4,
                 },
             }
             for key, val in defaults.items():

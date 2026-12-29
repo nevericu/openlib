@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -8,9 +9,15 @@ import struct
 from dataclasses import dataclass
 from typing import Any, AsyncIterator
 
-from backend.auth.deps import CurrentUser, get_visible_source_ids
+from backend.auth.deps import CurrentUser, assert_can_view_entry, get_visible_source_ids
 from backend.db.connection import ensure_vec_table, get_db, is_vec_available, new_id, utc_now
 from backend.services.llm import chat_complete, chat_stream, create_embeddings, resolve_model_config
+from backend.services.web_search import (
+    classify_quick_lookup,
+    perform_web_search,
+    resolve_web_search_config,
+    should_trigger_web_for_question,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -465,10 +472,362 @@ async def hybrid_search(
     return results
 
 
+def _load_selection_context(
+    conn: sqlite3.Connection,
+    user: CurrentUser,
+    entry_id: str,
+    block_id: str | None,
+    side: str = "original",
+) -> dict[str, Any]:
+    entry, source = assert_can_view_entry(conn, entry_id, user)
+    terms = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT source_term, target_term, note FROM source_terminology WHERE source_id = ?",
+            (source["id"],),
+        ).fetchall()
+    ]
+    current_block: dict[str, Any] | None = None
+    prev_block: dict[str, Any] | None = None
+    next_block: dict[str, Any] | None = None
+
+    if block_id:
+        cur = conn.execute(
+            """
+            SELECT b.id, b.block_index, b.block_type, b.raw_text, b.detected_language,
+                   COALESCE(uo.translated_text, bt.translated_text) AS translated_text
+            FROM blocks b
+            LEFT JOIN block_translations bt ON bt.block_id = b.id
+            LEFT JOIN user_translation_overrides uo ON uo.block_id = b.id AND uo.user_id = ?
+            WHERE b.id = ? AND b.entry_id = ?
+            """,
+            (user.id, block_id, entry_id),
+        ).fetchone()
+        if cur:
+            current_block = dict(cur)
+            neighbors = conn.execute(
+                """
+                SELECT b.id, b.block_index, b.block_type, b.raw_text,
+                       COALESCE(uo.translated_text, bt.translated_text) AS translated_text
+                FROM blocks b
+                LEFT JOIN block_translations bt ON bt.block_id = b.id
+                LEFT JOIN user_translation_overrides uo ON uo.block_id = b.id AND uo.user_id = ?
+                WHERE b.entry_id = ? AND b.block_index IN (?, ?)
+                ORDER BY b.block_index ASC
+                """,
+                (user.id, entry_id, cur["block_index"] - 1, cur["block_index"] + 1),
+            ).fetchall()
+            for nb in neighbors:
+                if nb["block_index"] < cur["block_index"]:
+                    prev_block = dict(nb)
+                elif nb["block_index"] > cur["block_index"]:
+                    next_block = dict(nb)
+
+    return {
+        "entry": dict(entry),
+        "source": dict(source),
+        "terminology": terms,
+        "current_block": current_block,
+        "prev_block": prev_block,
+        "next_block": next_block,
+        "side": side,
+        "can_manage_source": (user.is_admin if source["scope"] == "public" else source["owner_id"] == user.id),
+    }
+
+
+def _format_selection_context_text(ctx: dict[str, Any], quote: str) -> str:
+    parts = [
+        f"来源书源：《{ctx['source']['title']}》 / 条目：《{ctx['entry']['title']}》",
+        f"用户划选片段（{'译文侧' if ctx.get('side') == 'translated' else '原文侧'}）：「{quote}」",
+    ]
+    cur = ctx.get("current_block")
+    if cur:
+        parts.append(f"所在内容块（类型：{cur['block_type']}）原文：\n{cur['raw_text'][:1200]}")
+        if cur.get("translated_text"):
+            parts.append(f"所在内容块译文：\n{cur['translated_text'][:1200]}")
+    if ctx.get("prev_block"):
+        pb = ctx["prev_block"]
+        parts.append(f"上文相邻块：{(pb.get('translated_text') or pb['raw_text'])[:400]}")
+    if ctx.get("next_block"):
+        nb = ctx["next_block"]
+        parts.append(f"下文相邻块：{(nb.get('translated_text') or nb['raw_text'])[:400]}")
+    terms = ctx.get("terminology") or []
+    if terms:
+        term_lines = [
+            f"- {t['source_term']} => {t['target_term']}" + (f"（{t['note']}）" if t.get("note") else "")
+            for t in terms[:25]
+        ]
+        parts.append("书源术语表参考：\n" + "\n".join(term_lines))
+    return "\n\n".join(parts)
+
+
+def _extract_suggested_target_term(full_md: str, quote: str) -> str:
+    """Best-effort extraction of a short target translation phrase for the 'Add to Terminology' shortcut."""
+    if not full_md:
+        return ""
+    for line in full_md.splitlines():
+        clean = line.strip()
+        if not clean:
+            continue
+        m = re.search(
+            r"(?:语境译义|语境译文|核心译名|中文译名|地道译法|英文译法|白话译文|核心译名与定义)\**[：:]\s*\**([^*\n。；;（）()\[\]]{1,40})",
+            clean,
+        )
+        if m:
+            cand = re.sub(r"\s*\[W?\d+\]\s*", "", m.group(1)).strip("「」『』\"' ")
+            if cand and cand.lower() != quote.strip().lower():
+                return cand
+    m2 = re.search(r"\*\*([^*]{1,36})\*\*", full_md)
+    if m2:
+        cand = m2.group(1).strip("「」『』\"' ：:")
+        if (
+            cand
+            and not any(k in cand for k in ("语境", "词义", "解析", "典故", "译文", "译名", "译法", "释义", "背景", "定义"))
+            and cand.lower() != quote.strip().lower()
+        ):
+            return cand
+    return ""
+
+
+async def quick_lookup_stream(
+    *,
+    user: CurrentUser,
+    entry_id: str,
+    block_id: str | None,
+    side: str,
+    quote: str,
+    mode: str = "auto",  # auto | translate | encyclopedia
+    target_lang: str = "auto",  # auto | zh | en
+    library_scope: str = "all",  # entry | source | all
+    web_mode: str = "auto",  # auto | force | off
+) -> AsyncIterator[dict[str, Any]]:
+    """
+    Ephemeral Quick Lookup (划词速查) SSE stream:
+    Combines contextual translation / proper-noun lookup, internal hybrid search,
+    Source Terminology, and optional model-agnostic Web Grounding without writing to rag_sessions.
+    """
+    clean_quote = quote.strip()
+    if not clean_quote:
+        yield {"event": "error", "data": {"message": "选中内容为空"}}
+        return
+
+    with get_db() as conn:
+        ctx = _load_selection_context(conn, user, entry_id, block_id, side)
+        web_cfg = resolve_web_search_config(conn, user.id)
+        block_lang = (
+            (ctx["current_block"] or {}).get("detected_language")
+            or ctx["entry"].get("detected_language")
+            or "unknown"
+        )
+        route_info = classify_quick_lookup(
+            clean_quote,
+            side=side,
+            block_lang=block_lang,
+            source_lang_mode=ctx["source"].get("language_mode") or "auto",
+            source_terms=ctx["terminology"],
+        )
+        resolved_mode = route_info["inferred_mode"] if mode == "auto" else mode
+        resolved_target_lang = route_info["default_target_lang"] if target_lang == "auto" else target_lang
+        llm_role = "translation" if resolved_mode == "translate" else "chat"
+        cfg = resolve_model_config(conn, llm_role, user.id)
+
+    if not cfg.is_configured:
+        yield {
+            "event": "error",
+            "data": {"message": "尚未配置 LLM 模型，请先前往「设置」页填写 OpenAI 兼容接口信息。"},
+        }
+        return
+
+    is_personal_source = ctx["source"]["scope"] == "personal"
+    # Privacy guard (ADR 0007): personal sources never auto-send web queries unless explicitly forced
+    if web_mode == "off" or not web_cfg.is_configured:
+        should_run_web = False
+    elif web_mode == "force":
+        should_run_web = True
+    else:  # auto
+        should_run_web = (not is_personal_source) and (resolved_mode == "encyclopedia")
+
+    yield {
+        "event": "meta",
+        "data": {
+            "resolved_mode": resolved_mode,
+            "detected_lang": route_info["detected_lang"],
+            "target_lang": resolved_target_lang,
+            "matched_term": route_info["matched_term"],
+            "source_scope": ctx["source"]["scope"],
+            "can_manage_source": ctx["can_manage_source"],
+            "web_enabled": web_cfg.is_configured,
+            "web_provider": web_cfg.provider,
+            "web_triggered": should_run_web,
+        },
+    }
+
+    # Resolve internal library search scope
+    lib_scope_type = library_scope
+    lib_scope_id: str | None = None
+    if library_scope == "entry":
+        lib_scope_id = entry_id
+    elif library_scope == "source":
+        lib_scope_id = ctx["source"]["id"]
+
+    # Run internal hybrid search and (if triggered) web grounding concurrently
+    lib_task = hybrid_search(
+        user=user,
+        query=clean_quote,
+        scope_type=lib_scope_type,
+        scope_id=lib_scope_id,
+        limit=6,
+        use_vector=True,
+    )
+    if should_run_web:
+        web_query = clean_quote
+        web_task = perform_web_search(web_cfg, web_query, prefer_wiki=(resolved_mode == "encyclopedia"))
+        raw_hits, (web_sources, web_warning) = await asyncio.gather(lib_task, web_task)
+    else:
+        raw_hits = await lib_task
+        web_sources, web_warning = [], None
+
+    # Format library hits & citations (exclude exact current block from cross-ref noise, or keep as context)
+    cross_hits = [h for h in raw_hits if h.get("block_id") != block_id]
+    citations: list[dict[str, Any]] = []
+    lib_ctx_parts: list[str] = []
+    for idx, h in enumerate(cross_hits[:5], start=1):
+        if not h.get("block_id"):
+            continue
+        snippet = (h.get("translated_text") or h.get("original_text") or "")[:240]
+        citations.append(
+            {
+                "index": idx,
+                "block_id": h["block_id"],
+                "entry_id": h["entry_id"],
+                "source_id": h["source_id"],
+                "entry_title": h["entry_title"],
+                "source_title": h["source_title"],
+                "block_index": h["block_index"],
+                "excerpt": snippet,
+                "match_source": h.get("match_source", "fts"),
+            }
+        )
+        btxt = f"[{idx}] 《{h['source_title']} / {h['entry_title']}》(块 #{h['block_index']})\n原文：{h['original_text'][:450]}"
+        if h.get("translated_text"):
+            btxt += f"\n译文：{h['translated_text'][:450]}"
+        lib_ctx_parts.append(btxt)
+
+    yield {
+        "event": "library_hits",
+        "data": {"hits": citations, "scope": library_scope},
+    }
+
+    if should_run_web or web_warning:
+        yield {
+            "event": "web_sources",
+            "data": {"sources": web_sources, "warning": web_warning},
+        }
+
+    # Build system & user prompts
+    selection_ctx_text = _format_selection_context_text(ctx, clean_quote)
+    web_ctx_text = (
+        "\n".join(f"[W{w['index']}] {w['title']} ({w['url']})\n摘要：{w['snippet']}" for w in web_sources)
+        if web_sources
+        else ""
+    )
+    lib_ctx_text = "\n\n".join(lib_ctx_parts) if lib_ctx_parts else ""
+
+    if resolved_mode == "translate":
+        if resolved_target_lang == "en":
+            sys_prompt = (
+                "你是 SmartLibrary 的双语语境精译助手。用户正在阅读文献并划选了一段中文片段，需要译为地道准确的英文。\n"
+                "请用简洁清晰的 Markdown 输出：\n"
+                "1. **语境译法**：结合所在段落语境给出最贴切的英文译法（若书源术语表有对应词，必须遵循并注明）。\n"
+                "2. **表达与用法**：若是词/短语，补充 1-2 个常见近义表达或学术/技术用法；若是长句，简要点出句式要点。\n"
+                "整体控制在精炼易读的长度，适合在阅读浮卡中快速浏览与保存为批注。"
+            )
+        elif route_info["detected_lang"] == "classical_zh":
+            sys_prompt = (
+                "你是 SmartLibrary 的古籍文言文语境精译助手。用户正在阅读文言文并划选了字词或文句。\n"
+                "请用简洁清晰的现代汉语 Markdown 输出：\n"
+                "1. **语境译义**：结合所在上下文给出准确通顺的白话译文（若命中书源术语表须遵循）。\n"
+                "2. **字词与典故注疏**：简明解释关键词的古义、通假/虚词用法或相关典故出处；若是单字，给出本义与本句语境义。\n"
+                "若参考了书库互文，用 [1]、[2] 标注；若参考了联网来源，用 [W1]、[W2] 标注；绝不编造不存在的引用编号。"
+            )
+        else:
+            sys_prompt = (
+                "你是 SmartLibrary 的双语语境精译助手。用户正在阅读外文文献或代码文档并划选了词句。\n"
+                "请用简洁清晰的现代汉语 Markdown 输出：\n"
+                "1. **语境译义**：结合所在段落语境给出最贴切自然的中文译法（若命中书源术语表须遵循并注明）。\n"
+                "2. **词义与拆解**：若是单词/短语，列出词性、核心义项与专业含义；若是长难句或代码片段，简要拆解语法结构或代码语义。\n"
+                "若参考了书库互文，用 [1]、[2] 标注；若参考了联网来源，用 [W1]、[W2] 标注；绝不编造不存在的引用编号。"
+            )
+    else:
+        sys_prompt = (
+            "你是 SmartLibrary 智能双语书库的专有名词与历史/学术概念速查助手。\n"
+            "请结合用户划选片段的当前上下文，综合书库互文、联网查证资料及你的通用知识，用简洁严谨的现代汉语 Markdown 作答：\n"
+            "1. **核心译名与定义**：若为外文或古文专名，首行给出准确中文译名与原词，随后用 1-2 句概括核心定义或历史事件概要（时间/人物/意义）。\n"
+            "2. **当前语境作用**：说明该概念或事件在当前所读段落中的具体含义与上下文关联。\n"
+            "3. **出处区分原则（严格遵守）**：\n"
+            "   - 引用书库内相关段落时，使用 `[1]`、`[2]` 标注；\n"
+            "   - 引用联网查证来源时，使用 `[W1]`、`[W2]` 标注；\n"
+            "   - 使用模型通用知识补充背景时，直接陈述即可，**绝不可编造** `[1]` 或 `[W1]` 编号。\n"
+            "回答保持紧凑结构化，便于直接一键保存为读书批注。"
+        )
+
+    user_sections = [selection_ctx_text]
+    if lib_ctx_text:
+        user_sections.append(f"书库内相关互文片段（引用请标注 [编号]）：\n{lib_ctx_text}")
+    if web_ctx_text:
+        user_sections.append(f"联网查证参考资料（引用请标注 [W编号]）：\n{web_ctx_text}")
+    user_sections.append(
+        f"请对划选片段「{clean_quote}」执行"
+        + ("语境精译（目标语言：" + ("英文" if resolved_target_lang == "en" else "现代汉语") + "）。" if resolved_mode == "translate" else "专有名词/概念速查与语境解读。")
+    )
+
+    acc: list[str] = []
+    try:
+        async for delta in chat_stream(
+            cfg,
+            messages=[
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": "\n\n---\n\n".join(user_sections)},
+            ],
+            temperature=0.2,
+        ):
+            acc.append(delta)
+            yield {"event": "delta", "data": {"content": delta}}
+    except Exception as exc:
+        yield {"event": "error", "data": {"message": f"速查请求失败：{exc}"}}
+        return
+
+    full_md = "".join(acc).strip()
+    suggested_term: dict[str, str] | None = None
+    if len(clean_quote) <= 80 and route_info["detected_lang"] in ("en", "classical_zh"):
+        target_guess = (
+            route_info["matched_term"]["target_term"]
+            if route_info["matched_term"]
+            else _extract_suggested_target_term(full_md, clean_quote)
+        )
+        suggested_term = {"source_term": clean_quote, "target_term": target_guess}
+
+    yield {
+        "event": "done",
+        "data": {
+            "resolved_mode": resolved_mode,
+            "target_lang": resolved_target_lang,
+            "citations": citations,
+            "web_sources": web_sources,
+            "suggested_term": suggested_term,
+        },
+    }
+
+
 async def rag_answer_stream(
     user: CurrentUser,
     session_id: str,
     question: str,
+    *,
+    selection: dict[str, Any] | None = None,
+    retrieval_scope_type: str | None = None,
+    retrieval_scope_id: str | None = None,
+    web_mode: str = "off",  # auto | force | off
 ) -> AsyncIterator[dict[str, Any]]:
     with get_db() as conn:
         session = conn.execute(
@@ -482,24 +841,71 @@ async def rag_answer_stream(
         if not cfg.is_configured:
             yield {"event": "error", "data": {"message": "尚未配置问答 Chat 模型，请先前往「设置」页配置 OpenAI 兼容接口。"}}
             return
+        web_cfg = resolve_web_search_config(conn, user.id)
+
+        # Load optional selection context (from selection anchor or entry-scoped session)
+        sel_ctx: dict[str, Any] | None = None
+        source_scope_for_privacy = "public"
+        if selection and (selection.get("entry_id") or session["scope_type"] == "entry"):
+            target_eid = selection.get("entry_id") or session["scope_id"]
+            if target_eid:
+                sel_ctx = _load_selection_context(
+                    conn,
+                    user,
+                    target_eid,
+                    selection.get("block_id"),
+                    selection.get("side") or "original",
+                )
+                source_scope_for_privacy = sel_ctx["source"]["scope"]
+        elif session["scope_type"] == "entry" and session["scope_id"]:
+            erow = conn.execute(
+                "SELECT s.scope FROM entries e JOIN sources s ON s.id = e.source_id WHERE e.id = ?",
+                (session["scope_id"],),
+            ).fetchone()
+            if erow:
+                source_scope_for_privacy = erow["scope"]
+        elif session["scope_type"] == "source" and session["scope_id"]:
+            srow = conn.execute("SELECT scope FROM sources WHERE id = ?", (session["scope_id"],)).fetchone()
+            if srow:
+                source_scope_for_privacy = srow["scope"]
+
         history_rows = conn.execute(
-            "SELECT role, content_md FROM rag_messages WHERE session_id = ? ORDER BY created_at ASC",
+            "SELECT role, content_md, meta_json FROM rag_messages WHERE session_id = ? ORDER BY created_at ASC",
             (session_id,),
         ).fetchall()
+
+        eff_scope_type = retrieval_scope_type or session["scope_type"]
+        eff_scope_id = retrieval_scope_id if retrieval_scope_type else session["scope_id"]
+        if retrieval_scope_type == "all":
+            eff_scope_id = None
+        elif retrieval_scope_type == "source" and not eff_scope_id and sel_ctx:
+            eff_scope_id = sel_ctx["source"]["id"]
+        elif retrieval_scope_type == "entry" and not eff_scope_id and session["scope_type"] == "entry":
+            eff_scope_id = session["scope_id"]
+
+        user_meta: dict[str, Any] = {
+            "retrieval_scope_type": eff_scope_type,
+            "retrieval_scope_id": eff_scope_id,
+            "web_mode": web_mode,
+        }
+        if selection:
+            user_meta["selection"] = selection
+
         # Persist user message immediately
         user_msg_id = new_id()
         now = utc_now()
         conn.execute(
-            "INSERT INTO rag_messages(id, session_id, role, content_md, citations_json, created_at) VALUES (?, ?, 'user', ?, '[]', ?)",
-            (user_msg_id, session_id, question, now),
+            "INSERT INTO rag_messages(id, session_id, role, content_md, citations_json, meta_json, created_at) VALUES (?, ?, 'user', ?, '[]', ?, ?)",
+            (user_msg_id, session_id, question, json.dumps(user_meta, ensure_ascii=False), now),
         )
         conn.execute("UPDATE rag_sessions SET updated_at = ? WHERE id = ?", (now, session_id))
 
+    search_query = f"{selection['quote_text']} {question}" if selection and selection.get("quote_text") else question
     hits = await hybrid_search(
         user=user,
-        query=question,
-        scope_type=session["scope_type"],
-        scope_id=session["scope_id"],
+        query=search_query[:500],
+        scope_type=eff_scope_type,
+        scope_id=eff_scope_id,
         limit=8,
         use_vector=True,
     )
@@ -529,22 +935,73 @@ async def rag_answer_stream(
 
     yield {"event": "citations", "data": {"citations": citations}}
 
-    system_prompt = (
-        "你是 SmartLibrary 智能双语书库的学术与技术问答助手。请严格基于提供的检索片段回答用户问题，"
-        "使用清晰流畅的现代汉语，并在引用具体论点或事实时用方括号标注对应出处编号（例如 [1]、[2]）。"
-        "如果检索片段不足以回答问题，请诚实说明缺少哪些依据，切勿编造书库中不存在的内容。"
-    )
+    # Optional Web Grounding (respecting privacy boundary for personal sources in 'auto' mode)
+    web_sources: list[dict[str, Any]] = []
+    web_warning: str | None = None
+    should_run_web = False
+    if web_cfg.is_configured:
+        if web_mode == "force":
+            should_run_web = True
+        elif web_mode == "auto" and source_scope_for_privacy != "personal":
+            should_run_web = should_trigger_web_for_question(
+                question,
+                selection.get("quote_text") if selection else None,
+                citations,
+            )
+    elif web_mode == "force":
+        web_warning = "联网查证未开启或未配置，已自动降级为书库与模型通用知识"
+
+    if should_run_web:
+        web_q = f"{selection['quote_text']} {question}" if selection and selection.get("quote_text") else question
+        web_sources, web_warning = await perform_web_search(web_cfg, web_q[:240], prefer_wiki=False)
+
+    if should_run_web or web_warning:
+        yield {"event": "web_sources", "data": {"sources": web_sources, "warning": web_warning}}
+
+    is_contextual_qa = bool(selection) or web_mode != "off"
+    if is_contextual_qa:
+        system_prompt = (
+            "你是 SmartLibrary 智能双语书库的学术、技术与古籍阅读问答助手。请使用清晰流畅的现代汉语回答用户问题。\n"
+            "你可以融合以下三类信息：当前划选语境与书库检索片段、联网查证资料（如有）以及你的通用背景知识（用于解释术语、历史背景、语法典故等），"
+            "但必须严格区分出处：\n"
+            "1. 引用书库检索片段中的论点或事实时，使用 `[1]`、`[2]` 标注对应编号；\n"
+            "2. 引用联网查证网页资料时，使用 `[W1]`、`[W2]` 标注对应编号；\n"
+            "3. 使用通用背景知识补充解释时，自然表述即可，绝不可编造不存在的书库引用 `[1]` 或网页引用 `[W1]`。"
+        )
+    else:
+        system_prompt = (
+            "你是 SmartLibrary 智能双语书库的学术与技术问答助手。请严格基于提供的检索片段回答用户问题，"
+            "使用清晰流畅的现代汉语，并在引用具体论点或事实时用方括号标注对应出处编号（例如 [1]、[2]）。"
+            "如果检索片段不足以回答问题，请诚实说明缺少哪些依据，切勿编造书库中不存在的内容。"
+        )
+
     context_text = "\n\n---\n\n".join(context_parts) if context_parts else "（当前限定范围内未检索到匹配的已抓取内容块）"
+    web_ctx_text = (
+        "\n".join(f"[W{w['index']}] {w['title']} ({w['url']})\n摘要：{w['snippet']}" for w in web_sources)
+        if web_sources
+        else ""
+    )
 
     messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
     for hrow in history_rows[-6:]:
-        messages.append({"role": hrow["role"], "content": hrow["content_md"]})
-    messages.append(
-        {
-            "role": "user",
-            "content": f"参考书库片段：\n{context_text}\n\n用户问题：{question}",
-        }
-    )
+        h_content = hrow["content_md"]
+        try:
+            h_meta = json.loads(hrow["meta_json"] or "{}") if "meta_json" in hrow.keys() else {}
+        except Exception:
+            h_meta = {}
+        if hrow["role"] == "user" and h_meta.get("selection", {}).get("quote_text"):
+            h_content = f"（针对划选片段：「{h_meta['selection']['quote_text']}」）\n{h_content}"
+        messages.append({"role": hrow["role"], "content": h_content})
+
+    user_blocks: list[str] = []
+    if sel_ctx and selection:
+        user_blocks.append(_format_selection_context_text(sel_ctx, selection["quote_text"]))
+    user_blocks.append(f"参考书库片段：\n{context_text}")
+    if web_ctx_text:
+        user_blocks.append(f"联网查证参考资料：\n{web_ctx_text}")
+    user_blocks.append(f"用户问题：{question}")
+
+    messages.append({"role": "user", "content": "\n\n---\n\n".join(user_blocks)})
 
     acc: list[str] = []
     try:
@@ -558,14 +1015,34 @@ async def rag_answer_stream(
     full_answer = "".join(acc).strip()
     asst_id = new_id()
     now = utc_now()
+    asst_meta: dict[str, Any] = {"web_sources": web_sources}
+    if selection:
+        asst_meta["selection"] = selection
+    if web_warning:
+        asst_meta["web_warning"] = web_warning
+
     with get_db() as conn:
         conn.execute(
-            "INSERT INTO rag_messages(id, session_id, role, content_md, citations_json, created_at) VALUES (?, ?, 'assistant', ?, ?, ?)",
-            (asst_id, session_id, full_answer, json.dumps(citations, ensure_ascii=False), now),
+            "INSERT INTO rag_messages(id, session_id, role, content_md, citations_json, meta_json, created_at) VALUES (?, ?, 'assistant', ?, ?, ?, ?)",
+            (
+                asst_id,
+                session_id,
+                full_answer,
+                json.dumps(citations, ensure_ascii=False),
+                json.dumps(asst_meta, ensure_ascii=False),
+                now,
+            ),
         )
         conn.execute("UPDATE rag_sessions SET updated_at = ? WHERE id = ?", (now, session_id))
 
-    yield {"event": "done", "data": {"message_id": asst_id, "citations": citations}}
+    yield {
+        "event": "done",
+        "data": {
+            "message_id": asst_id,
+            "citations": citations,
+            "web_sources": web_sources,
+        },
+    }
 
 
 async def generate_entry_summary(entry_id: str, user_id: str | None = None, force: bool = False) -> str:

@@ -170,6 +170,8 @@ export interface EntryDetailResponse {
   sync_info: Record<string, any> | null;
   sync_error: string | null;
   translation_status?: TranslationStatus;
+  can_manage_source?: boolean;
+  web_search_enabled?: boolean;
 }
 
 export interface SearchHit {
@@ -195,6 +197,38 @@ export interface Citation {
   source_title: string;
   block_index: number;
   excerpt: string;
+  match_source?: string;
+}
+
+export interface WebSource {
+  index: number;
+  title: string;
+  url: string;
+  snippet: string;
+  provider: string;
+}
+
+export interface SelectionAnchor {
+  entry_id?: string;
+  block_id: string | null;
+  side: 'original' | 'translated';
+  quote_text: string;
+  prefix_context: string;
+  suffix_context: string;
+  start_offset: number;
+  end_offset: number;
+}
+
+export interface QuickLookupMeta {
+  resolved_mode: 'translate' | 'encyclopedia';
+  detected_lang: 'en' | 'classical_zh' | 'modern_zh' | string;
+  target_lang: 'zh' | 'en';
+  matched_term: { source_term: string; target_term: string; note: string } | null;
+  source_scope: 'public' | 'personal';
+  can_manage_source: boolean;
+  web_enabled: boolean;
+  web_provider: string;
+  web_triggered: boolean;
 }
 
 export interface RagSession {
@@ -211,6 +245,9 @@ export interface RagMessage {
   role: 'user' | 'assistant';
   content_md: string;
   citations: Citation[];
+  web_sources?: WebSource[];
+  selection?: SelectionAnchor | null;
+  meta?: Record<string, any>;
   created_at: string;
 }
 
@@ -235,10 +272,32 @@ export interface MaskedRoleConfig {
   model: string;
 }
 
+export type WebSearchProvider = '' | 'builtin' | 'tavily' | 'brave' | 'serper' | 'searxng';
+
+export interface MaskedWebSearchConfig {
+  enabled: boolean | null;
+  provider: WebSearchProvider;
+  base_url: string;
+  api_key_masked: string;
+  has_api_key: boolean;
+  max_results: number | null;
+}
+
+export interface EffectiveWebSearch {
+  enabled: boolean;
+  global_enabled: boolean;
+  provider: string;
+  configured: boolean;
+  max_results: number;
+}
+
 export interface SettingsState {
   system_llm: Record<'translation' | 'chat' | 'embedding', MaskedRoleConfig> | null;
   user_llm_override: Record<'translation' | 'chat' | 'embedding', MaskedRoleConfig>;
   effective_llm: Record<'translation' | 'chat' | 'embedding', { model: string; configured: boolean }>;
+  system_web_search: MaskedWebSearchConfig | null;
+  user_web_search_override: MaskedWebSearchConfig;
+  effective_web_search: EffectiveWebSearch;
   reader_prefs: Record<string, any>;
   allow_registration: boolean;
   vec_available: boolean;

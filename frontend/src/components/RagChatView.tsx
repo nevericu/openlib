@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BookOpen, History, MessageSquare, Plus, Send, Trash2, X } from 'lucide-react';
+import { BookOpen, ExternalLink, Globe, History, MessageSquare, Plus, Send, Trash2, X } from 'lucide-react';
 import { api, consumeSSE } from '../api/client';
 import type { Citation, RagMessage, RagSession, Shelf, Source } from '../types';
 import { renderMarkdownRich } from '../utils/render';
@@ -355,7 +355,14 @@ export const RagChatView: React.FC<Props> = ({ shelves, sources, initialScope, o
                     }`}
                   >
                     {m.role === 'user' ? (
-                      <div className="text-[14.5px] leading-relaxed whitespace-pre-wrap break-words">{m.content_md}</div>
+                      <div className="space-y-1.5">
+                        {m.selection?.quote_text && (
+                          <div className="text-xs bg-white/15 rounded-lg px-2.5 py-1 border-l-2 border-white/60 line-clamp-2">
+                            「{m.selection.quote_text}」
+                          </div>
+                        )}
+                        <div className="text-[14.5px] leading-relaxed whitespace-pre-wrap break-words">{m.content_md}</div>
+                      </div>
                     ) : (
                       <>
                         <div
@@ -378,6 +385,29 @@ export const RagChatView: React.FC<Props> = ({ shelves, sources, initialScope, o
                                   <span className="text-[var(--ink-primary)] font-medium">{c.source_title}</span>
                                   <span className="text-[var(--ink-muted)]"> / {c.entry_title}</span>
                                 </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {m.web_sources && m.web_sources.length > 0 && (
+                          <div className="mt-3 pt-3 border-t border-[var(--border-subtle)] space-y-2">
+                            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)] flex items-center gap-1">
+                              <Globe className="w-3 h-3" />
+                              <span>联网查证来源</span>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {m.web_sources.map((w) => (
+                                <a
+                                  key={`${w.index}-${w.url}`}
+                                  href={w.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="px-2.5 py-1.5 rounded-xl bg-[var(--status-success-bg)] border border-[var(--status-success-border)] text-[var(--status-success-ink)] hover:opacity-85 text-xs inline-flex items-center gap-1 max-w-full"
+                                >
+                                  <span className="font-semibold">[W{w.index}]</span>
+                                  <span className="truncate">{w.title}</span>
+                                  <ExternalLink className="w-3 h-3 shrink-0" />
+                                </a>
                               ))}
                             </div>
                           </div>

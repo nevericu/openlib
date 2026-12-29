@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS system_settings (
 CREATE TABLE IF NOT EXISTS user_settings (
     user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     llm_override_json TEXT NOT NULL DEFAULT '{}',
+    web_search_override_json TEXT NOT NULL DEFAULT '{}',
     reader_prefs_json TEXT NOT NULL DEFAULT '{}',
     updated_at TEXT NOT NULL
 );
@@ -222,6 +223,7 @@ CREATE TABLE IF NOT EXISTS rag_messages (
     role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
     content_md TEXT NOT NULL,
     citations_json TEXT NOT NULL DEFAULT '[]',
+    meta_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_rag_messages_session ON rag_messages(session_id, created_at);
