@@ -6,7 +6,6 @@
    ========================================================================== */
 :root,
 [data-theme="light"] {
-  color-scheme: light;
   --bg-canvas: #f7f7f5;
   --bg-surface: #ffffff;
   --bg-surface-elevated: #ffffff;
@@ -60,6 +59,32 @@
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.03), 0 4px 14px -4px rgba(0, 0, 0, 0.045);
   --shadow-card-hover: 0 4px 12px rgba(0, 0, 0, 0.05), 0 12px 28px -8px rgba(67, 56, 202, 0.12);
   --shadow-popover: 0 14px 36px -6px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06);
+}
+
+:root {
+  color-scheme: light dark;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --bg-canvas: #0e1015;
+    --bg-surface: #161922;
+    --bg-surface-elevated: #1c202c;
+    --bg-sidebar: #12151d;
+    --bg-subtle: #1e2330;
+    --bg-hover: #252b3b;
+    --bg-header: rgba(22, 25, 34, 0.86);
+    --bg-reading: #11141b;
+    --ink-primary: #f1f3f7;
+    --ink-reading: #e3e7ef;
+    --ink-secondary: #a7b0c2;
+    --ink-muted: #7c8599;
+    --ink-faint: #555e72;
+  }
 }
 
 [data-theme="sepia"] {
@@ -213,12 +238,12 @@ body {
 }
 
 /* Safe area helpers for mobile notched devices */
-.safe-pb {
-  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+@utility safe-pb {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
 }
 
-.safe-pt {
-  padding-top: env(safe-area-inset-top);
+@utility safe-pt {
+  padding-top: env(safe-area-inset-top, 0px);
 }
 
 /* ==========================================================================

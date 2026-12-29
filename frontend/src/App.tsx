@@ -330,7 +330,8 @@ export function App() {
   const sidebarContent = (isMobileDrawer: boolean) => (
     <div className="flex flex-col h-full bg-[var(--bg-sidebar)] text-[var(--ink-primary)]">
       {/* Brand Header */}
-      <div className="px-4 py-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
+      <div className={`border-b border-[var(--border-subtle)] shrink-0 ${isMobileDrawer ? 'safe-pt' : ''}`}>
+        <div className="px-4 py-3.5 flex items-center justify-between gap-2">
         <button
           onClick={() => navigate({ view: 'library' })}
           className="flex items-center gap-2.5 text-left min-w-0 group"
@@ -377,6 +378,7 @@ export function App() {
               <Plus className="w-4 h-4" />
             </button>
           )}
+        </div>
         </div>
       </div>
 
@@ -561,59 +563,61 @@ export function App() {
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden relative">
         {/* Mobile Top App Bar (hidden inside immersive BilingualReader) */}
         {!isReaderView && (
-          <header className="lg:hidden sticky top-0 z-30 px-3 py-2.5 bg-[var(--bg-header)] backdrop-blur-md border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0 safe-pt">
-            <div className="flex items-center gap-2 min-w-0">
-              <button
-                onClick={() => setMobileNavOpen(true)}
-                className="w-9 h-9 rounded-xl sl-btn-ghost flex items-center justify-center shrink-0"
-                aria-label="打开导航菜单"
-              >
-                <Menu className="w-5 h-5" />
-              </button>
-              <button
-                onClick={() => navigate({ view: 'library' })}
-                className="flex items-center gap-2 min-w-0"
-              >
-                {route.view === 'library' && !route.shelfId && (
-                  <OpenLibLogo size={26} className="drop-shadow-[0_2px_6px_rgba(79,70,229,0.22)]" />
-                )}
-                <h1 className="text-[15px] font-semibold tracking-tight truncate">
-                  {route.view === 'library' && !route.shelfId ? (
-                    <>
-                      <span>Open</span>
-                      <span className="ol-wordmark-accent">Lib</span>
-                    </>
-                  ) : (
-                    currentPageTitle
-                  )}
-                </h1>
-              </button>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {activeJobCount > 0 && (
+          <header className="lg:hidden sticky top-0 z-30 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] shrink-0 safe-pt">
+            <div className="px-3 py-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
                 <button
-                  onClick={() => setShowJobsModal(true)}
-                  className="h-9 px-2.5 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)] text-xs font-medium flex items-center gap-1"
+                  onClick={() => setMobileNavOpen(true)}
+                  className="w-9 h-9 rounded-xl sl-btn-ghost flex items-center justify-center shrink-0"
+                  aria-label="打开导航菜单"
                 >
-                  <Activity className="w-3.5 h-3.5 animate-pulse" />
-                  <span>{activeJobCount}</span>
+                  <Menu className="w-5 h-5" />
                 </button>
-              )}
-              <button
-                onClick={cycleTheme}
-                className="w-9 h-9 rounded-xl sl-btn-ghost flex items-center justify-center"
-                title={`切换主题（当前：${themeLabel}）`}
-              >
-                <ThemeIcon className="w-[18px] h-[18px]" />
-              </button>
-              <button
-                onClick={() => setShowSourceModal(true)}
-                className="h-9 px-3 rounded-xl sl-btn-primary text-xs font-medium flex items-center gap-1 shadow-xs"
-              >
-                <Plus className="w-4 h-4" />
-                <span>添加</span>
-              </button>
+                <button
+                  onClick={() => navigate({ view: 'library' })}
+                  className="flex items-center gap-2 min-w-0"
+                >
+                  {route.view === 'library' && !route.shelfId && (
+                    <OpenLibLogo size={26} className="drop-shadow-[0_2px_6px_rgba(79,70,229,0.22)]" />
+                  )}
+                  <h1 className="text-[15px] font-semibold tracking-tight truncate">
+                    {route.view === 'library' && !route.shelfId ? (
+                      <>
+                        <span>Open</span>
+                        <span className="ol-wordmark-accent">Lib</span>
+                      </>
+                    ) : (
+                      currentPageTitle
+                    )}
+                  </h1>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {activeJobCount > 0 && (
+                  <button
+                    onClick={() => setShowJobsModal(true)}
+                    className="h-9 px-2.5 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)] text-xs font-medium flex items-center gap-1"
+                  >
+                    <Activity className="w-3.5 h-3.5 animate-pulse" />
+                    <span>{activeJobCount}</span>
+                  </button>
+                )}
+                <button
+                  onClick={cycleTheme}
+                  className="w-9 h-9 rounded-xl sl-btn-ghost flex items-center justify-center"
+                  title={`切换主题（当前：${themeLabel}）`}
+                >
+                  <ThemeIcon className="w-[18px] h-[18px]" />
+                </button>
+                <button
+                  onClick={() => setShowSourceModal(true)}
+                  className="h-9 px-3 rounded-xl sl-btn-primary text-xs font-medium flex items-center gap-1 shadow-xs"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>添加</span>
+                </button>
+              </div>
             </div>
           </header>
         )}
@@ -979,7 +983,7 @@ export function App() {
 
         {/* Mobile Bottom Tab Navigation (hidden in immersive reader) */}
         {!isReaderView && (
-          <nav className="lg:hidden bg-[var(--bg-header)] backdrop-blur-md border-t border-[var(--border-subtle)] px-2 pt-1.5 safe-pb grid grid-cols-5 gap-1 shrink-0 z-30">
+          <nav className="lg:hidden bg-[var(--bg-surface)] border-t border-[var(--border-subtle)] px-2 pt-1.5 safe-pb grid grid-cols-5 gap-1 shrink-0 z-30">
             {[
               { id: 'library', label: '书库', icon: BookOpen, active: route.view === 'library' || route.view === 'source', action: () => navigate({ view: 'library' }) },
               { id: 'search', label: '检索', icon: Search, active: route.view === 'search', action: () => navigate({ view: 'search', query: quickSearch }) },

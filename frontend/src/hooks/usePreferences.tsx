@@ -54,13 +54,30 @@ export const CONTENT_WIDTH_MAP: Record<ContentWidthKey, { single: string; dual: 
   wide: { single: 'max-w-4xl', dual: 'max-w-7xl', label: '宽阔' },
 };
 
+const THEME_CHROME: Record<
+  ThemeMode,
+  { themeColor: string; canvasBg: string; colorScheme: 'light' | 'dark' }
+> = {
+  light: { themeColor: '#FFFFFF', canvasBg: '#F7F7F5', colorScheme: 'light' },
+  sepia: { themeColor: '#FAF6ED', canvasBg: '#F2EBE0', colorScheme: 'light' },
+  dark: { themeColor: '#161922', canvasBg: '#0E1015', colorScheme: 'dark' },
+};
+
+function getSystemDefaultTheme(): ThemeMode {
+  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+    return 'dark';
+  }
+  return 'light';
+}
+
 function loadLocalPrefs(): ReaderPreferences {
+  const fallbackTheme = getSystemDefaultTheme();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_PREFS;
+    if (!raw) return { ...DEFAULT_PREFS, theme: fallbackTheme };
     const parsed = JSON.parse(raw);
     return {
-      theme: ['light', 'sepia', 'dark'].includes(parsed.theme) ? parsed.theme : DEFAULT_PREFS.theme,
+      theme: ['light', 'sepia', 'dark'].includes(parsed.theme) ? parsed.theme : fallbackTheme,
       fontSize: ['sm', 'md', 'lg', 'xl'].includes(parsed.fontSize) ? parsed.fontSize : DEFAULT_PREFS.fontSize,
       lineHeight: ['normal', 'relaxed', 'loose'].includes(parsed.lineHeight) ? parsed.lineHeight : DEFAULT_PREFS.lineHeight,
       fontFamily: ['serif', 'sans'].includes(parsed.fontFamily) ? parsed.fontFamily : DEFAULT_PREFS.fontFamily,
@@ -77,16 +94,48 @@ function loadLocalPrefs(): ReaderPreferences {
       sidebarCollapsed: Boolean(parsed.sidebarCollapsed),
     };
   } catch {
-    return DEFAULT_PREFS;
+    return { ...DEFAULT_PREFS, theme: fallbackTheme };
   }
 }
 
-function applyThemeToDocument(theme: ThemeMode) {
-  document.documentElement.setAttribute('data-theme', theme);
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) {
-    meta.setAttribute('content', theme === 'dark' ? '#0E1015' : theme === 'sepia' ? '#F3EDE0' : '#F7F7F5');
+function syncHeadMeta(name: string, content: string, forceReplace: boolean) {
+  const existing = Array.from(document.querySelectorAll<HTMLMetaElement>(`meta[name="${name}"]`));
+  if (
+    !forceReplace &&
+    existing.length === 1 &&
+    !existing[0].hasAttribute('media') &&
+    existing[0].getAttribute('content') === content
+  ) {
+    return;
   }
+  const hadNodes = existing.length > 0;
+  for (const el of existing) {
+    el.remove();
+  }
+  if (hadNodes) {
+    // Force a synchronous layout flush between removing and re-inserting so
+    // Mobile WebKit (iOS Safari / standalone PWA) reliably dispatches themeColorChanged.
+    void document.documentElement.offsetHeight;
+  }
+  const meta = document.createElement('meta');
+  meta.setAttribute('name', name);
+  meta.setAttribute('content', content);
+  document.head.appendChild(meta);
+}
+
+function applyThemeToDocument(theme: ThemeMode, forceMetaReplace = false) {
+  const cfg = THEME_CHROME[theme];
+  const root = document.documentElement;
+
+  root.setAttribute('data-theme', theme);
+  root.style.colorScheme = cfg.colorScheme;
+  root.style.backgroundColor = cfg.canvasBg;
+  if (document.body) {
+    document.body.style.backgroundColor = cfg.canvasBg;
+  }
+
+  syncHeadMeta('color-scheme', cfg.colorScheme, false);
+  syncHeadMeta('theme-color', cfg.themeColor, forceMetaReplace);
 }
 
 interface PreferencesContextValue {
@@ -103,9 +152,26 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [prefs, setPrefs] = useState<ReaderPreferences>(() => loadLocalPrefs());
   const syncEnabledRef = useRef(false);
   const syncTimerRef = useRef<number | null>(null);
+  const hasSyncedThemeRef = useRef(false);
+  const latestThemeRef = useRef<ThemeMode>(prefs.theme);
+  latestThemeRef.current = prefs.theme;
 
   useEffect(() => {
-    applyThemeToDocument(prefs.theme);
+    applyThemeToDocument(prefs.theme, hasSyncedThemeRef.current);
+    hasSyncedThemeRef.current = true;
+  }, [prefs.theme]);
+
+  useEffect(() => {
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        applyThemeToDocument(latestThemeRef.current, true);
+      }
+    };
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
+  }, []);
+
+  useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
     } catch {

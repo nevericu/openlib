@@ -5,7 +5,7 @@
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0E1015",
-  "theme_color": "#4338CA",
+  "theme_color": "#161922",
   "icons": [
     {
       "src": "/openlib-icon.svg",

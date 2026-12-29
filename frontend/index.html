@@ -1,28 +1,58 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#F7F7F5" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#161922" media="(prefers-color-scheme: dark)" />
     <meta name="application-name" content="OpenLib" />
+    <meta name="apple-mobile-web-app-title" content="OpenLib" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/openlib-icon.svg" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <title>OpenLib — 智能双语书库</title>
     <script>
-      try {
-        var raw = localStorage.getItem('smartlibrary_prefs_v1');
-        if (raw) {
-          var prefs = JSON.parse(raw);
+      (function () {
+        var THEME_CHROME = {
+          light: { themeColor: '#FFFFFF', canvasBg: '#F7F7F5', colorScheme: 'light' },
+          sepia: { themeColor: '#FAF6ED', canvasBg: '#F2EBE0', colorScheme: 'light' },
+          dark: { themeColor: '#161922', canvasBg: '#0E1015', colorScheme: 'dark' }
+        };
+        var theme = 'light';
+        var prefersDark = false;
+        try {
+          prefersDark = Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        } catch (e) {}
+        try {
+          var raw = localStorage.getItem('smartlibrary_prefs_v1');
+          var prefs = raw ? JSON.parse(raw) : null;
           if (prefs && (prefs.theme === 'light' || prefs.theme === 'sepia' || prefs.theme === 'dark')) {
-            document.documentElement.setAttribute('data-theme', prefs.theme);
-            var meta = document.querySelector('meta[name="theme-color"]');
-            if (meta) {
-              meta.setAttribute('content', prefs.theme === 'dark' ? '#0E1015' : prefs.theme === 'sepia' ? '#F3EDE0' : '#F7F7F5');
-            }
+            theme = prefs.theme;
+          } else if (prefersDark) {
+            theme = 'dark';
           }
+        } catch (e) {
+          if (prefersDark) theme = 'dark';
         }
-      } catch (e) {}
+        var cfg = THEME_CHROME[theme] || THEME_CHROME.light;
+        var root = document.documentElement;
+        root.setAttribute('data-theme', theme);
+        root.style.colorScheme = cfg.colorScheme;
+        root.style.backgroundColor = cfg.canvasBg;
+
+        var schemeMeta = document.querySelector('meta[name="color-scheme"]');
+        if (schemeMeta) schemeMeta.setAttribute('content', cfg.colorScheme);
+
+        var existingThemeMetas = document.querySelectorAll('meta[name="theme-color"]');
+        for (var i = 0; i < existingThemeMetas.length; i++) {
+          existingThemeMetas[i].parentNode.removeChild(existingThemeMetas[i]);
+        }
+        var themeMeta = document.createElement('meta');
+        themeMeta.setAttribute('name', 'theme-color');
+        themeMeta.setAttribute('content', cfg.themeColor);
+        document.head.appendChild(themeMeta);
+      })();
     </script>
   </head>
   <body class="antialiased selection:bg-indigo-500/20">

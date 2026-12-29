@@ -156,7 +156,8 @@ export const RagChatView: React.FC<Props> = ({ shelves, sources, initialScope, o
 
   const sessionsSidebarInner = (isMobileDrawer: boolean) => (
     <div className="flex flex-col h-full bg-[var(--bg-surface)]">
-      <div className="p-4 border-b border-[var(--border-subtle)] space-y-3">
+      <div className={`border-b border-[var(--border-subtle)] ${isMobileDrawer ? 'safe-pt' : ''}`}>
+        <div className="p-4 space-y-3">
         <div className="flex items-center justify-between">
           <span className="text-sm font-semibold text-[var(--ink-primary)]">新建范围问答</span>
           {isMobileDrawer && (
@@ -217,6 +218,7 @@ export const RagChatView: React.FC<Props> = ({ shelves, sources, initialScope, o
           <Plus className="w-4 h-4" />
           <span>新建会话</span>
         </button>
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto p-2.5 space-y-1">

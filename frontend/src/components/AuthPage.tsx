@@ -59,7 +59,7 @@ export const AuthPage: React.FC<Props> = ({ onAuthed }) => {
       <button
         type="button"
         onClick={cycleTheme}
-        className="fixed top-4 right-4 z-20 p-2.5 rounded-xl sl-card sl-btn-ghost"
+        className="fixed top-[calc(env(safe-area-inset-top,0px)+1rem)] right-4 z-20 p-2.5 rounded-xl sl-card sl-btn-ghost"
         title="切换外观主题"
       >
         <ThemeIcon className="w-4 h-4" />
