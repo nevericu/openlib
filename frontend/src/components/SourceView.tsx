@@ -22,9 +22,12 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { EntryListItem, Shelf, Source, Tag, TermItem } from '../types';
+import { type SourceTab, handleClientLinkClick, routeToUrl } from '../utils/router';
 
 interface Props {
   sourceId: string;
+  activeTab?: SourceTab;
+  onTabChange?: (tab: SourceTab) => void;
   shelves: Shelf[];
   allTags: Tag[];
   onBackToLibrary: () => void;
@@ -39,6 +42,8 @@ type EntryStatusFilter = 'all' | 'fetched' | 'indexed' | 'done';
 
 export const SourceView: React.FC<Props> = ({
   sourceId,
+  activeTab = 'entries',
+  onTabChange,
   shelves,
   allTags,
   onBackToLibrary,
@@ -54,12 +59,24 @@ export const SourceView: React.FC<Props> = ({
   const [entries, setEntries] = useState<EntryListItem[]>([]);
   const [terms, setTerms] = useState<TermItem[]>([]);
   const [sourceTags, setSourceTags] = useState<Tag[]>([]);
-  const [tab, setTab] = useState<'entries' | 'terminology' | 'settings'>('entries');
+  const [localTab, setLocalTab] = useState<SourceTab>(activeTab);
   const [filter, setFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<EntryStatusFilter>('all');
   const [showActionsMenu, setShowActionsMenu] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    setLocalTab(activeTab);
+  }, [activeTab]);
+
+  const rawTab = onTabChange ? activeTab : localTab;
+  const tab: SourceTab = rawTab === 'settings' && !canManage ? 'entries' : rawTab;
+  const setTab = (next: SourceTab) => {
+    setLocalTab(next);
+    onTabChange?.(next);
+  };
 
   // Terminology form
   const [srcTerm, setSrcTerm] = useState('');
@@ -79,7 +96,11 @@ export const SourceView: React.FC<Props> = ({
   const [editPlaywright, setEditPlaywright] = useState(false);
 
   const load = async (silent = false) => {
-    if (!silent) setLoading(true);
+    if (!silent) {
+      setLoading(true);
+      setLoadError('');
+      setSource(null);
+    }
     try {
       const res = await api.get<{
         source: Source;
@@ -107,6 +128,10 @@ export const SourceView: React.FC<Props> = ({
         setEditPrompt(res.source.custom_prompt || '');
         setEditKeepTerms(Boolean(res.source.keep_original_terms));
         setEditPlaywright(Boolean(res.source.use_playwright));
+      }
+    } catch (err: any) {
+      if (!silent) {
+        setLoadError(err?.message || '无法加载该书源，可能已被删除或无权访问');
       }
     } finally {
       if (!silent) setLoading(false);
@@ -249,13 +274,46 @@ export const SourceView: React.FC<Props> = ({
     });
   }, [entries, filter, statusFilter]);
 
-  if (loading || !source) {
+  if (loading) {
     return (
       <div className="h-full overflow-y-auto px-4 sm:px-6 lg:px-8 py-8">
         <div className="max-w-5xl mx-auto space-y-5">
           <div className="h-6 w-24 rounded-lg bg-[var(--bg-subtle)] animate-pulse" />
           <div className="h-9 w-2/3 rounded-xl bg-[var(--bg-subtle)] animate-pulse" />
           <div className="h-64 rounded-2xl bg-[var(--bg-subtle)] animate-pulse" />
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError || !source) {
+    return (
+      <div className="h-full overflow-y-auto px-4 sm:px-6 lg:px-8 py-10">
+        <div className="max-w-xl mx-auto sl-card rounded-3xl p-8 text-center space-y-4">
+          <BookOpen className="w-10 h-10 text-[var(--ink-faint)] mx-auto" />
+          <div className="space-y-1.5">
+            <h2 className="text-base font-semibold text-[var(--ink-primary)]">无法加载该书源</h2>
+            <p className="text-sm text-[var(--ink-secondary)] leading-relaxed">
+              {loadError || '该书源可能已被删除，或你当前没有访问权限。'}
+            </p>
+          </div>
+          <div className="flex items-center justify-center gap-2.5 pt-2">
+            <button
+              onClick={() => load(false)}
+              className="px-4 py-2 rounded-xl sl-btn-secondary text-xs font-medium inline-flex items-center gap-1.5"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>重试</span>
+            </button>
+            <a
+              href={routeToUrl({ view: 'library' })}
+              onClick={(e) => handleClientLinkClick(e, onBackToLibrary)}
+              className="px-4 py-2 rounded-xl sl-btn-primary text-xs font-medium inline-flex items-center gap-1.5"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>返回书库</span>
+            </a>
+          </div>
         </div>
       </div>
     );
@@ -273,13 +331,14 @@ export const SourceView: React.FC<Props> = ({
         <div className="max-w-5xl mx-auto space-y-4">
           {/* Back + Metadata Badges */}
           <div className="flex items-center justify-between gap-3 flex-wrap">
-            <button
-              onClick={onBackToLibrary}
+            <a
+              href={routeToUrl({ view: 'library' })}
+              onClick={(e) => handleClientLinkClick(e, onBackToLibrary)}
               className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>返回书库</span>
-            </button>
+            </a>
 
             <div className="flex items-center gap-1.5 flex-wrap">
               <span className="text-[11px] px-2.5 py-0.5 rounded-full font-medium bg-[var(--accent-soft)] text-[var(--accent-text)]">
@@ -573,9 +632,10 @@ export const SourceView: React.FC<Props> = ({
               ) : (
                 <div className="sl-card rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
                   {filteredEntries.map((ent) => (
-                    <button
+                    <a
                       key={ent.id}
-                      onClick={() => onOpenEntry(ent.id)}
+                      href={routeToUrl({ view: 'reader', entryId: ent.id })}
+                      onClick={(e) => handleClientLinkClick(e, () => onOpenEntry(ent.id))}
                       className="w-full text-left px-4 sm:px-5 py-3.5 hover:bg-[var(--bg-hover)] transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 group"
                     >
                       <div className="min-w-0 space-y-0.5">
@@ -642,7 +702,7 @@ export const SourceView: React.FC<Props> = ({
                           </span>
                         )}
                       </div>
-                    </button>
+                    </a>
                   ))}
                 </div>
               )}

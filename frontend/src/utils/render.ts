@@ -97,10 +97,10 @@ export function renderMarkdownRich(md: string, annotations: Annotation[] = []): 
     return `@@SLMATH${idx}@@`;
   });
 
-  // Convert internal smartlibrary://entry/{id} links into marked links with data attribute marker
+  // Convert internal smartlibrary://entry/{id} links into real SPA entry URLs with data attribute marker
   text = text.replace(
     /\[([^\]]+)\]\(smartlibrary:\/\/entry\/([a-zA-Z0-9-]+)\)/g,
-    (_, label, eid) => `<a href="#entry-${eid}" data-internal-entry="${eid}">${escapeHtml(label)}</a>`
+    (_, label, eid) => `<a href="/entries/${encodeURIComponent(eid)}" data-internal-entry="${eid}">${escapeHtml(label)}</a>`
   );
 
   let html = marked.parse(text, { async: false }) as string;

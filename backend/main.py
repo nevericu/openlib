@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -52,13 +52,18 @@ def health() -> dict:
 
 # Serve built React SPA when frontend/dist exists (single-command local & Docker mode)
 if settings.frontend_dist_dir.exists() and (settings.frontend_dist_dir / "index.html").exists():
-    assets_dir = settings.frontend_dist_dir / "assets"
+    dist_root = settings.frontend_dist_dir.resolve()
+    index_html = dist_root / "index.html"
+    assets_dir = dist_root / "assets"
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
     @app.get("/{full_path:path}")
     def spa_fallback(full_path: str):
-        candidate = settings.frontend_dist_dir / full_path
-        if full_path and candidate.exists() and candidate.is_file():
-            return FileResponse(str(candidate))
-        return FileResponse(str(settings.frontend_dist_dir / "index.html"))
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API endpoint not found")
+        if full_path:
+            candidate = (dist_root / full_path).resolve()
+            if candidate.is_relative_to(dist_root) and candidate.exists() and candidate.is_file():
+                return FileResponse(str(candidate))
+        return FileResponse(str(index_html), headers={"Cache-Control": "no-cache"})

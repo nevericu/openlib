@@ -1,38 +1,65 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChevronRight, Search, Sparkles, X } from 'lucide-react';
 import { api } from '../api/client';
 import type { SearchHit, Source, Tag } from '../types';
+import { handleClientLinkClick, routeToUrl } from '../utils/router';
 
 interface Props {
   initialQuery?: string;
   initialTagId?: string;
+  initialSourceId?: string;
   sources: Source[];
   tags: Tag[];
+  onParamsChange?: (next: { query?: string; tagId?: string; sourceId?: string }) => void;
   onOpenHit: (entryId: string, blockId?: string | null) => void;
 }
 
-export const SearchView: React.FC<Props> = ({ initialQuery = '', initialTagId = '', sources, tags, onOpenHit }) => {
+export const SearchView: React.FC<Props> = ({
+  initialQuery = '',
+  initialTagId = '',
+  initialSourceId = '',
+  sources,
+  tags,
+  onParamsChange,
+  onOpenHit,
+}) => {
   const [query, setQuery] = useState(initialQuery);
-  const [sourceId, setSourceId] = useState('');
+  const [sourceId, setSourceId] = useState(initialSourceId);
   const [tagId, setTagId] = useState(initialTagId);
   const [useVector, setUseVector] = useState(true);
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [searched, setSearched] = useState(false);
   const [loading, setLoading] = useState(false);
+  const lastExecutedKeyRef = useRef<string | null>(null);
 
-  const runSearch = async (qStr = query, nextTagId = tagId) => {
-    if (!qStr.trim()) return;
+  const runSearch = async (
+    qStr = query,
+    nextTagId = tagId,
+    nextSourceId = sourceId,
+    syncUrl = true
+  ) => {
+    const trimmed = qStr.trim();
+    if (!trimmed) return;
+    const key = `${trimmed}|${nextTagId}|${nextSourceId}`;
+    lastExecutedKeyRef.current = key;
+    if (syncUrl) {
+      onParamsChange?.({
+        query: trimmed,
+        tagId: nextTagId || undefined,
+        sourceId: nextSourceId || undefined,
+      });
+    }
     setLoading(true);
     setSearched(true);
     try {
       const params = new URLSearchParams({
-        q: qStr.trim(),
+        q: trimmed,
         use_vector: String(useVector),
         limit: '30',
       });
-      if (sourceId) {
+      if (nextSourceId) {
         params.set('scope_type', 'source');
-        params.set('scope_id', sourceId);
+        params.set('scope_id', nextSourceId);
       }
       if (nextTagId) params.set('tag_id', nextTagId);
       const res = await api.get<{ hits: SearchHit[] }>(`/api/search?${params.toString()}`);
@@ -43,15 +70,21 @@ export const SearchView: React.FC<Props> = ({ initialQuery = '', initialTagId = 
   };
 
   useEffect(() => {
-    if (initialTagId) setTagId(initialTagId);
-  }, [initialTagId]);
-
-  useEffect(() => {
-    if (initialQuery) {
-      setQuery(initialQuery);
-      runSearch(initialQuery, initialTagId || tagId);
+    const nextQ = initialQuery || '';
+    const nextTag = initialTagId || '';
+    const nextSource = initialSourceId || '';
+    setQuery(nextQ);
+    setTagId(nextTag);
+    setSourceId(nextSource);
+    const key = `${nextQ.trim()}|${nextTag}|${nextSource}`;
+    if (nextQ.trim() && lastExecutedKeyRef.current !== key) {
+      runSearch(nextQ, nextTag, nextSource, false);
+    } else if (!nextQ.trim()) {
+      lastExecutedKeyRef.current = null;
+      setHits([]);
+      setSearched(false);
     }
-  }, [initialQuery]);
+  }, [initialQuery, initialTagId, initialSourceId]);
 
   const badgeLabel = (m: SearchHit['match_source']) => {
     if (m === 'hybrid')
@@ -186,10 +219,11 @@ export const SearchView: React.FC<Props> = ({ initialQuery = '', initialTagId = 
             {hits.map((h, i) => {
               const badge = badgeLabel(h.match_source);
               return (
-                <button
+                <a
                   key={`${h.entry_id}-${h.block_id || i}`}
-                  onClick={() => onOpenHit(h.entry_id, h.block_id)}
-                  className="w-full text-left sl-card-interactive p-4 sm:p-5 rounded-2xl space-y-2.5 group"
+                  href={routeToUrl({ view: 'reader', entryId: h.entry_id, blockId: h.block_id })}
+                  onClick={(e) => handleClientLinkClick(e, () => onOpenHit(h.entry_id, h.block_id))}
+                  className="block w-full text-left sl-card-interactive p-4 sm:p-5 rounded-2xl space-y-2.5 group"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="text-xs font-medium text-[var(--accent-text)] flex items-center gap-1 flex-wrap min-w-0">
@@ -209,7 +243,7 @@ export const SearchView: React.FC<Props> = ({ initialQuery = '', initialTagId = 
                       {h.translated_text}
                     </p>
                   )}
-                </button>
+                </a>
               );
             })}
           </div>

@@ -28,6 +28,7 @@ import type {
   WebSource,
 } from '../types';
 import { formatAiResultAsNoteMd, renderMarkdownRich } from '../utils/render';
+import { isModifiedMouseEvent } from '../utils/router';
 
 interface Props {
   entryId: string;
@@ -320,6 +321,7 @@ export const QuickLookupCard: React.FC<Props> = ({
     const target = e.target as HTMLElement;
     const internal = target.closest('a[data-internal-entry]') as HTMLElement | null;
     if (internal) {
+      if (isModifiedMouseEvent(e)) return;
       e.preventDefault();
       const eid = internal.getAttribute('data-internal-entry');
       if (eid) {

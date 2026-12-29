@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { Annotation, BlockItem, Citation, RagMessage, SelectionAnchor, WebSource } from '../types';
 import { formatAiResultAsNoteMd, renderMarkdownRich } from '../utils/render';
+import { isModifiedMouseEvent } from '../utils/router';
 
 export type ReaderRagScope = 'entry' | 'source' | 'all';
 export type ReaderWebMode = 'auto' | 'force' | 'off';
@@ -136,6 +137,7 @@ export const ReaderRagDrawer: React.FC<Props> = ({
     const target = e.target as HTMLElement;
     const internal = target.closest('a[data-internal-entry]') as HTMLElement | null;
     if (internal) {
+      if (isModifiedMouseEvent(e)) return;
       e.preventDefault();
       const eid = internal.getAttribute('data-internal-entry');
       if (eid) onOpenEntry(eid);

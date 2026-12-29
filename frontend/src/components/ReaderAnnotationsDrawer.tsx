@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Check, Edit3, Trash2, X } from 'lucide-react';
 import type { Annotation } from '../types';
 import { renderMarkdownRich } from '../utils/render';
+import { isModifiedMouseEvent } from '../utils/router';
 
 interface Props {
   annotations: Annotation[];
@@ -68,6 +69,10 @@ export const ReaderAnnotationsDrawer: React.FC<Props> = ({
     const target = e.target as HTMLElement;
     const internal = target.closest('a[data-internal-entry]') as HTMLElement | null;
     if (internal) {
+      if (isModifiedMouseEvent(e)) {
+        e.stopPropagation();
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       const eid = internal.getAttribute('data-internal-entry');

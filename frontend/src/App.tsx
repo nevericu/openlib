@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Archive,
@@ -37,19 +37,13 @@ import { SourceView } from './components/SourceView';
 import { TransferView } from './components/TransferView';
 import { usePreferences } from './hooks/usePreferences';
 import type { JobItem, SettingsState, Shelf, Source, Tag, User } from './types';
-
-type ActiveRoute =
-  | { view: 'library'; shelfId?: string | null; scope?: 'public' | 'personal' | null }
-  | { view: 'bookmarks' }
-  | { view: 'source'; sourceId: string }
-  | { view: 'reader'; entryId: string; blockId?: string | null }
-  | { view: 'search'; query?: string; tagId?: string }
-  | {
-      view: 'rag';
-      initialScope?: { scope_type: 'all' | 'shelf' | 'source' | 'entry'; scope_id?: string | null; title?: string } | null;
-    }
-  | { view: 'transfer' }
-  | { view: 'settings' };
+import {
+  type ActiveRoute,
+  type SourceTab,
+  handleClientLinkClick,
+  parseRouteFromLocation,
+  routeToUrl,
+} from './utils/router';
 
 type LibraryFilter = 'all' | 'public' | 'personal' | 'online' | 'offline';
 
@@ -75,8 +69,16 @@ export function App() {
   const [jobs, setJobs] = useState<JobItem[]>([]);
   const [bookmarks, setBookmarks] = useState<{ sources: any[]; entries: any[] }>({ sources: [], entries: [] });
 
-  const [route, setRoute] = useState<ActiveRoute>({ view: 'library' });
-  const [quickSearch, setQuickSearch] = useState('');
+  const [route, setRoute] = useState<ActiveRoute>(() => {
+    if (typeof window === 'undefined') return { view: 'library' };
+    return parseRouteFromLocation(window.location).route;
+  });
+  const [quickSearch, setQuickSearch] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    const parsed = parseRouteFromLocation(window.location).route;
+    return parsed.view === 'search' ? parsed.query || '' : '';
+  });
+  const [readerMeta, setReaderMeta] = useState<{ entryId: string; entryTitle: string; sourceTitle: string } | null>(null);
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>('all');
   const [libraryQuery, setLibraryQuery] = useState('');
 
@@ -94,10 +96,46 @@ export function App() {
     setTimeout(() => setToast(''), 4500);
   };
 
-  const navigate = (next: ActiveRoute) => {
+  const navigate = useCallback((next: ActiveRoute, options?: { replace?: boolean }) => {
     setRoute(next);
     setMobileNavOpen(false);
-  };
+    if (typeof window === 'undefined') return;
+    const targetUrl = routeToUrl(next);
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (options?.replace) {
+      if (targetUrl !== currentUrl) {
+        window.history.replaceState(null, '', targetUrl);
+      }
+    } else if (targetUrl !== currentUrl) {
+      window.history.pushState(null, '', targetUrl);
+    }
+  }, []);
+
+  const handleReaderMetaLoaded = useCallback(
+    (meta: { entryId: string; entryTitle: string; sourceTitle: string }) => {
+      setReaderMeta(meta);
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const { route: initialRoute, recognized } = parseRouteFromLocation(window.location);
+    if (!recognized) {
+      window.history.replaceState(null, '', routeToUrl(initialRoute));
+    }
+
+    const onPopState = () => {
+      const { route: nextRoute } = parseRouteFromLocation(window.location);
+      setRoute(nextRoute);
+      setMobileNavOpen(false);
+      if (nextRoute.view === 'search') {
+        setQuickSearch(nextRoute.query || '');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const refreshLibrary = async () => {
     const [shRes, srcRes, tagRes] = await Promise.all([
@@ -158,7 +196,8 @@ export function App() {
     await api.post('/api/auth/logout');
     setUser(null);
     setMobileNavOpen(false);
-    setRoute({ view: 'library' });
+    setReaderMeta(null);
+    navigate({ view: 'library' }, { replace: true });
   };
 
   const handleCreateShelf = async (e: React.FormEvent) => {
@@ -180,7 +219,7 @@ export function App() {
     await api.delete(`/api/shelves/${sh.id}`);
     await refreshLibrary();
     if (route.view === 'library' && route.shelfId === sh.id) {
-      setRoute({ view: 'library' });
+      navigate({ view: 'library' }, { replace: true });
     }
   };
 
@@ -200,22 +239,26 @@ export function App() {
     return nodes.map((sh) => {
       const isSelected = route.view === 'library' && route.shelfId === sh.id;
       const canEdit = scope === 'personal' || user?.role === 'admin';
+      const shelfRoute: ActiveRoute = { view: 'library', shelfId: sh.id, scope };
       return (
         <div key={sh.id}>
           <div
             style={{ paddingLeft: `${10 + depth * 14}px` }}
-            className={`group flex items-center justify-between pr-2 py-2 lg:py-1.5 rounded-xl text-[13px] cursor-pointer transition-colors ${
+            className={`group flex items-center justify-between pr-2 rounded-xl text-[13px] transition-colors ${
               isSelected
                 ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium'
                 : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
             }`}
-            onClick={() => navigate({ view: 'library', shelfId: sh.id, scope })}
           >
-            <div className="flex items-center gap-2 min-w-0">
+            <a
+              href={routeToUrl(shelfRoute)}
+              onClick={(e) => handleClientLinkClick(e, () => navigate(shelfRoute))}
+              className="flex-1 flex items-center gap-2 min-w-0 py-2 lg:py-1.5"
+            >
               <Folder className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-[var(--accent-text)]' : 'text-[var(--ink-muted)]'}`} />
               <span className="truncate">{sh.name}</span>
               <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">{sh.source_count || 0}</span>
-            </div>
+            </a>
             {canEdit && (
               <div className="flex lg:hidden lg:group-hover:flex items-center gap-1 shrink-0">
                 <button
@@ -310,6 +353,46 @@ export function App() {
     return 'OpenLib';
   }, [route, shelves, sources]);
 
+  useEffect(() => {
+    if (!user) {
+      document.title = 'OpenLib — 智能双语书库';
+      return;
+    }
+    if (route.view === 'reader') {
+      if (readerMeta && readerMeta.entryId === route.entryId) {
+        document.title = `${readerMeta.entryTitle} · ${readerMeta.sourceTitle} — OpenLib`;
+      } else {
+        document.title = '阅读 — OpenLib';
+      }
+      return;
+    }
+    if (route.view === 'source') {
+      const title = sources.find((s) => s.id === route.sourceId)?.title;
+      document.title = title ? `${title} — OpenLib` : '书源详情 — OpenLib';
+      return;
+    }
+    if (route.view === 'library') {
+      if (route.shelfId) {
+        const name = shelves.find((s) => s.id === route.shelfId)?.name;
+        document.title = name ? `${name} — OpenLib` : '书架 — OpenLib';
+      } else {
+        document.title = 'OpenLib — 智能双语书库';
+      }
+      return;
+    }
+    if (route.view === 'bookmarks') {
+      document.title = '我的收藏 — OpenLib';
+    } else if (route.view === 'rag') {
+      document.title = 'AI 知识问答 — OpenLib';
+    } else if (route.view === 'search') {
+      document.title = route.query?.trim() ? `检索「${route.query.trim()}」 — OpenLib` : '混合检索 — OpenLib';
+    } else if (route.view === 'transfer') {
+      document.title = '导入与导出 — OpenLib';
+    } else if (route.view === 'settings') {
+      document.title = '设置 — OpenLib';
+    }
+  }, [user, route, shelves, sources, readerMeta]);
+
   if (!authChecked) {
     return (
       <div className="min-h-dvh flex flex-col items-center justify-center gap-3.5 bg-[var(--bg-canvas)] text-[var(--ink-muted)]">
@@ -332,8 +415,9 @@ export function App() {
       {/* Brand Header */}
       <div className={`border-b border-[var(--border-subtle)] shrink-0 ${isMobileDrawer ? 'safe-pt' : ''}`}>
         <div className="px-4 py-3.5 flex items-center justify-between gap-2">
-        <button
-          onClick={() => navigate({ view: 'library' })}
+        <a
+          href={routeToUrl({ view: 'library' })}
+          onClick={(e) => handleClientLinkClick(e, () => navigate({ view: 'library' }))}
           className="flex items-center gap-2.5 text-left min-w-0 group"
         >
           <OpenLibLogo
@@ -349,7 +433,7 @@ export function App() {
               {user.username} · {user.role === 'admin' ? '管理员' : '成员'}
             </div>
           </div>
-        </button>
+        </a>
 
         <div className="flex items-center gap-1 shrink-0">
           {!isMobileDrawer && (
@@ -404,21 +488,24 @@ export function App() {
       {/* Scrollable Navigation */}
       <div className="flex-1 overflow-y-auto px-2.5 py-3 space-y-5">
         <nav className="space-y-0.5">
-          {[
-            { id: 'library', label: '全部书源', icon: FolderTree, action: () => navigate({ view: 'library' }) },
-            { id: 'bookmarks', label: '我的收藏', icon: Star, action: () => navigate({ view: 'bookmarks' }) },
-            { id: 'rag', label: 'AI 知识问答', icon: MessageSquare, action: () => navigate({ view: 'rag' }) },
-            { id: 'search', label: '混合检索', icon: Search, action: () => navigate({ view: 'search', query: quickSearch }) },
-            { id: 'transfer', label: '导入与导出', icon: Archive, action: () => navigate({ view: 'transfer' }) },
-          ].map((nav) => {
+          {(
+            [
+              { id: 'library', label: '全部书源', icon: FolderTree, target: { view: 'library' } as ActiveRoute },
+              { id: 'bookmarks', label: '我的收藏', icon: Star, target: { view: 'bookmarks' } as ActiveRoute },
+              { id: 'rag', label: 'AI 知识问答', icon: MessageSquare, target: { view: 'rag' } as ActiveRoute },
+              { id: 'search', label: '混合检索', icon: Search, target: { view: 'search', query: quickSearch || undefined } as ActiveRoute },
+              { id: 'transfer', label: '导入与导出', icon: Archive, target: { view: 'transfer' } as ActiveRoute },
+            ]
+          ).map((nav) => {
             const Icon = nav.icon;
             const active =
               (nav.id === 'library' && route.view === 'library' && !route.shelfId && !route.scope) ||
               (nav.id !== 'library' && route.view === nav.id);
             return (
-              <button
+              <a
                 key={nav.id}
-                onClick={nav.action}
+                href={routeToUrl(nav.target)}
+                onClick={(e) => handleClientLinkClick(e, () => navigate(nav.target))}
                 className={`w-full px-3 py-2 lg:py-2 rounded-xl flex items-center gap-2.5 text-[13.5px] transition-colors ${
                   active
                     ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium'
@@ -427,7 +514,7 @@ export function App() {
               >
                 <Icon className="w-4 h-4 shrink-0" />
                 <span>{nav.label}</span>
-              </button>
+              </a>
             );
           })}
         </nav>
@@ -471,16 +558,20 @@ export function App() {
               我的标签
             </div>
             <div className="px-2 flex flex-wrap gap-1.5">
-              {tags.map((t) => (
-                <button
-                  key={t.id}
-                  onClick={() => navigate({ view: 'search', query: '', tagId: t.id })}
-                  className="text-xs px-2.5 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--accent-border)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] flex items-center gap-1.5 transition-colors"
-                >
-                  <TagIcon className="w-3 h-3" style={{ color: t.color }} />
-                  <span>{t.name}</span>
-                </button>
-              ))}
+              {tags.map((t) => {
+                const tagRoute: ActiveRoute = { view: 'search', query: '', tagId: t.id };
+                return (
+                  <a
+                    key={t.id}
+                    href={routeToUrl(tagRoute)}
+                    onClick={(e) => handleClientLinkClick(e, () => navigate(tagRoute))}
+                    className="text-xs px-2.5 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--accent-border)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] flex items-center gap-1.5 transition-colors"
+                  >
+                    <TagIcon className="w-3 h-3" style={{ color: t.color }} />
+                    <span>{t.name}</span>
+                  </a>
+                );
+              })}
             </div>
           </div>
         )}
@@ -512,8 +603,9 @@ export function App() {
           <ThemeIcon className="w-4 h-4" />
         </button>
 
-        <button
-          onClick={() => navigate({ view: 'settings' })}
+        <a
+          href={routeToUrl({ view: 'settings' })}
+          onClick={(e) => handleClientLinkClick(e, () => navigate({ view: 'settings' }))}
           className={`p-2 rounded-xl transition-colors ${
             route.view === 'settings'
               ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
@@ -522,7 +614,7 @@ export function App() {
           title="系统与个人设置"
         >
           <Settings className="w-4 h-4" />
-        </button>
+        </a>
 
         <button
           onClick={handleLogout}
@@ -573,8 +665,9 @@ export function App() {
                 >
                   <Menu className="w-5 h-5" />
                 </button>
-                <button
-                  onClick={() => navigate({ view: 'library' })}
+                <a
+                  href={routeToUrl({ view: 'library' })}
+                  onClick={(e) => handleClientLinkClick(e, () => navigate({ view: 'library' }))}
                   className="flex items-center gap-2 min-w-0"
                 >
                   {route.view === 'library' && !route.shelfId && (
@@ -590,7 +683,7 @@ export function App() {
                       currentPageTitle
                     )}
                   </h1>
-                </button>
+                </a>
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
@@ -633,14 +726,15 @@ export function App() {
               <PanelLeftOpen className="w-4 h-4" />
               <span>展开侧边栏</span>
             </button>
-            <button
-              onClick={() => navigate({ view: 'library' })}
+            <a
+              href={routeToUrl({ view: 'library' })}
+              onClick={(e) => handleClientLinkClick(e, () => navigate({ view: 'library' }))}
               className="inline-flex items-center gap-1.5 px-1.5 py-1 rounded-lg sl-btn-ghost"
               title="返回 OpenLib 首页"
             >
               <OpenLibLogo size={20} />
               <span className="text-xs font-semibold tracking-tight text-[var(--ink-primary)]">OpenLib</span>
-            </button>
+            </a>
             <span className="text-xs text-[var(--ink-faint)]">/</span>
             <span className="text-xs font-medium text-[var(--ink-secondary)] truncate">{currentPageTitle}</span>
           </div>
@@ -776,10 +870,13 @@ export function App() {
                       const pct = entryTotal > 0 ? Math.min(100, Math.round((fetchedTotal / entryTotal) * 100)) : 0;
                       const isOnline = src.source_type === 'online';
 
+                      const sourceRoute: ActiveRoute = { view: 'source', sourceId: src.id };
+
                       return (
-                        <article
+                        <a
                           key={src.id}
-                          onClick={() => navigate({ view: 'source', sourceId: src.id })}
+                          href={routeToUrl(sourceRoute)}
+                          onClick={(e) => handleClientLinkClick(e, () => navigate(sourceRoute))}
                           className="sl-card-interactive rounded-2xl p-5 cursor-pointer flex flex-col justify-between gap-4 group"
                         >
                           <div className="space-y-3">
@@ -842,7 +939,7 @@ export function App() {
                               </span>
                             </div>
                           </div>
-                        </article>
+                        </a>
                       );
                     })}
                   </div>
@@ -867,24 +964,28 @@ export function App() {
                     {bookmarks.sources.length === 0 ? (
                       <div className="p-8 text-center text-sm text-[var(--ink-muted)]">暂无收藏书源</div>
                     ) : (
-                      bookmarks.sources.map((s) => (
-                        <button
-                          key={s.id}
-                          onClick={() => navigate({ view: 'source', sourceId: s.id })}
-                          className="w-full text-left px-4 sm:px-5 py-3.5 hover:bg-[var(--bg-hover)] transition-colors flex items-center justify-between gap-3"
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <Star className="w-4 h-4 fill-amber-400 text-amber-400 shrink-0" />
-                            <span className="font-medium text-[15px] text-[var(--ink-primary)] truncate">{s.title}</span>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span className="text-xs px-2.5 py-0.5 rounded-full bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
-                              {s.scope === 'public' ? '公共书库' : '个人空间'}
-                            </span>
-                            <ChevronRight className="w-4 h-4 text-[var(--ink-faint)]" />
-                          </div>
-                        </button>
-                      ))
+                      bookmarks.sources.map((s) => {
+                        const target: ActiveRoute = { view: 'source', sourceId: s.id };
+                        return (
+                          <a
+                            key={s.id}
+                            href={routeToUrl(target)}
+                            onClick={(e) => handleClientLinkClick(e, () => navigate(target))}
+                            className="w-full text-left px-4 sm:px-5 py-3.5 hover:bg-[var(--bg-hover)] transition-colors flex items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <Star className="w-4 h-4 fill-amber-400 text-amber-400 shrink-0" />
+                              <span className="font-medium text-[15px] text-[var(--ink-primary)] truncate">{s.title}</span>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="text-xs px-2.5 py-0.5 rounded-full bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
+                                {s.scope === 'public' ? '公共书库' : '个人空间'}
+                              </span>
+                              <ChevronRight className="w-4 h-4 text-[var(--ink-faint)]" />
+                            </div>
+                          </a>
+                        );
+                      })
                     )}
                   </div>
                 </section>
@@ -897,16 +998,20 @@ export function App() {
                     {bookmarks.entries.length === 0 ? (
                       <div className="p-8 text-center text-sm text-[var(--ink-muted)]">暂无收藏条目</div>
                     ) : (
-                      bookmarks.entries.map((e) => (
-                        <button
-                          key={e.id}
-                          onClick={() => navigate({ view: 'reader', entryId: e.id })}
-                          className="w-full text-left px-4 sm:px-5 py-3.5 hover:bg-[var(--bg-hover)] transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-4"
-                        >
-                          <span className="font-medium text-[15px] text-[var(--ink-primary)] line-clamp-1">{e.title}</span>
-                          <span className="text-xs text-[var(--ink-muted)] shrink-0 truncate">{e.source_title}</span>
-                        </button>
-                      ))
+                      bookmarks.entries.map((e) => {
+                        const target: ActiveRoute = { view: 'reader', entryId: e.id };
+                        return (
+                          <a
+                            key={e.id}
+                            href={routeToUrl(target)}
+                            onClick={(ev) => handleClientLinkClick(ev, () => navigate(target))}
+                            className="w-full text-left px-4 sm:px-5 py-3.5 hover:bg-[var(--bg-hover)] transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-4"
+                          >
+                            <span className="font-medium text-[15px] text-[var(--ink-primary)] line-clamp-1">{e.title}</span>
+                            <span className="text-xs text-[var(--ink-muted)] shrink-0 truncate">{e.source_title}</span>
+                          </a>
+                        );
+                      })
                     )}
                   </div>
                 </section>
@@ -917,6 +1022,10 @@ export function App() {
           {route.view === 'source' && (
             <SourceView
               sourceId={route.sourceId}
+              activeTab={route.tab || 'entries'}
+              onTabChange={(nextTab: SourceTab) =>
+                navigate({ view: 'source', sourceId: route.sourceId, tab: nextTab }, { replace: true })
+              }
               shelves={shelves}
               allTags={tags}
               onBackToLibrary={() => navigate({ view: 'library' })}
@@ -927,7 +1036,7 @@ export function App() {
                   initialScope: { scope_type: 'source', scope_id: src.id, title: `书源问答：${src.title}` },
                 })
               }
-              onSourceDeleted={() => navigate({ view: 'library' })}
+              onSourceDeleted={() => navigate({ view: 'library' }, { replace: true })}
               onJobsChanged={refreshJobs}
               onRefreshSidebar={refreshLibrary}
             />
@@ -939,9 +1048,11 @@ export function App() {
               focusBlockId={route.blockId}
               user={user}
               allTags={tags}
+              onBackToLibrary={() => navigate({ view: 'library' })}
               onBackToSource={(sourceId) => navigate({ view: 'source', sourceId })}
               onOpenEntry={(entryId, blockId) => navigate({ view: 'reader', entryId, blockId })}
               onOpenSettings={() => navigate({ view: 'settings' })}
+              onEntryLoaded={handleReaderMetaLoaded}
               onJobsChanged={refreshJobs}
             />
           )}
@@ -950,8 +1061,15 @@ export function App() {
             <SearchView
               initialQuery={route.query}
               initialTagId={route.tagId}
+              initialSourceId={route.sourceId}
               sources={sources}
               tags={tags}
+              onParamsChange={(next) =>
+                navigate(
+                  { view: 'search', query: next.query, tagId: next.tagId, sourceId: next.sourceId },
+                  { replace: true }
+                )
+              }
               onOpenHit={(entryId, blockId) => navigate({ view: 'reader', entryId, blockId })}
             />
           )}
@@ -960,7 +1078,11 @@ export function App() {
             <RagChatView
               shelves={shelves}
               sources={sources}
+              initialSessionId={route.sessionId}
               initialScope={route.initialScope}
+              onSessionChange={(sessionId) =>
+                navigate({ view: 'rag', sessionId }, { replace: true })
+              }
               onJumpToCitation={(entryId, blockId) => navigate({ view: 'reader', entryId, blockId })}
             />
           )}
@@ -984,18 +1106,21 @@ export function App() {
         {/* Mobile Bottom Tab Navigation (hidden in immersive reader) */}
         {!isReaderView && (
           <nav className="lg:hidden bg-[var(--bg-surface)] border-t border-[var(--border-subtle)] px-2 pt-1.5 safe-pb grid grid-cols-5 gap-1 shrink-0 z-30">
-            {[
-              { id: 'library', label: '书库', icon: BookOpen, active: route.view === 'library' || route.view === 'source', action: () => navigate({ view: 'library' }) },
-              { id: 'search', label: '检索', icon: Search, active: route.view === 'search', action: () => navigate({ view: 'search', query: quickSearch }) },
-              { id: 'rag', label: '问答', icon: MessageSquare, active: route.view === 'rag', action: () => navigate({ view: 'rag' }) },
-              { id: 'bookmarks', label: '收藏', icon: Star, active: route.view === 'bookmarks', action: () => navigate({ view: 'bookmarks' }) },
-              { id: 'settings', label: '设置', icon: Settings, active: route.view === 'settings', action: () => navigate({ view: 'settings' }) },
-            ].map((item) => {
+            {(
+              [
+                { id: 'library', label: '书库', icon: BookOpen, active: route.view === 'library' || route.view === 'source', target: { view: 'library' } as ActiveRoute },
+                { id: 'search', label: '检索', icon: Search, active: route.view === 'search', target: { view: 'search', query: quickSearch || undefined } as ActiveRoute },
+                { id: 'rag', label: '问答', icon: MessageSquare, active: route.view === 'rag', target: { view: 'rag' } as ActiveRoute },
+                { id: 'bookmarks', label: '收藏', icon: Star, active: route.view === 'bookmarks', target: { view: 'bookmarks' } as ActiveRoute },
+                { id: 'settings', label: '设置', icon: Settings, active: route.view === 'settings', target: { view: 'settings' } as ActiveRoute },
+              ]
+            ).map((item) => {
               const Icon = item.icon;
               return (
-                <button
+                <a
                   key={item.id}
-                  onClick={item.action}
+                  href={routeToUrl(item.target)}
+                  onClick={(e) => handleClientLinkClick(e, () => navigate(item.target))}
                   className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl transition-colors ${
                     item.active ? 'text-[var(--accent-text)]' : 'text-[var(--ink-muted)]'
                   }`}
@@ -1008,7 +1133,7 @@ export function App() {
                     <Icon className="w-[18px] h-[18px]" />
                   </div>
                   <span className="text-[11px] font-medium leading-none">{item.label}</span>
-                </button>
+                </a>
               );
             })}
           </nav>

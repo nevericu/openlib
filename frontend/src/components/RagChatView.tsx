@@ -3,12 +3,15 @@ import { BookOpen, ExternalLink, Globe, History, MessageSquare, Plus, Send, Tras
 import { api, consumeSSE } from '../api/client';
 import type { Citation, RagMessage, RagSession, Shelf, Source } from '../types';
 import { renderMarkdownRich } from '../utils/render';
+import { handleClientLinkClick, routeToUrl } from '../utils/router';
 import { OpenLibLogo } from './OpenLibLogo';
 
 interface Props {
   shelves: Shelf[];
   sources: Source[];
+  initialSessionId?: string | null;
   initialScope?: { scope_type: 'all' | 'shelf' | 'source' | 'entry'; scope_id?: string | null; title?: string } | null;
+  onSessionChange?: (sessionId: string | null) => void;
   onJumpToCitation: (entryId: string, blockId: string) => void;
 }
 
@@ -18,9 +21,16 @@ const STARTER_PROMPTS = [
   '用通俗白话总结关键段落的核心思想',
 ];
 
-export const RagChatView: React.FC<Props> = ({ shelves, sources, initialScope, onJumpToCitation }) => {
+export const RagChatView: React.FC<Props> = ({
+  shelves,
+  sources,
+  initialSessionId,
+  initialScope,
+  onSessionChange,
+  onJumpToCitation,
+}) => {
   const [sessions, setSessions] = useState<RagSession[]>([]);
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(initialSessionId || null);
   const [messages, setMessages] = useState<RagMessage[]>([]);
   const [question, setQuestion] = useState('');
   const [streaming, setStreaming] = useState(false);
@@ -29,20 +39,38 @@ export const RagChatView: React.FC<Props> = ({ shelves, sources, initialScope, o
   const [newScopeType, setNewScopeType] = useState<'all' | 'shelf' | 'source'>('all');
   const [newScopeId, setNewScopeId] = useState<string>('');
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const activeIdRef = useRef<string | null>(activeId);
+  activeIdRef.current = activeId;
+  const handledScopeRef = useRef<string | null>(null);
+  const sessionsLoadedRef = useRef(false);
+  const lastSyncedSessionRef = useRef<string | null>(null);
 
-  const loadSessions = async () => {
-    const res = await api.get<{ sessions: RagSession[] }>('/api/rag/sessions');
-    setSessions(res.sessions);
-    if (!activeId && res.sessions.length > 0) {
-      selectSession(res.sessions[0].id);
-    }
-  };
-
-  const selectSession = async (sid: string) => {
+  const selectSession = async (sid: string, syncUrl = true) => {
     setActiveId(sid);
+    lastSyncedSessionRef.current = sid;
     setSessionsDrawerOpen(false);
+    if (syncUrl) {
+      onSessionChange?.(sid);
+    }
     const res = await api.get<{ session: RagSession; messages: RagMessage[] }>(`/api/rag/sessions/${sid}`);
     setMessages(res.messages);
+  };
+
+  const loadSessions = async (preferredId?: string | null) => {
+    const res = await api.get<{ sessions: RagSession[] }>('/api/rag/sessions');
+    sessionsLoadedRef.current = true;
+    setSessions(res.sessions);
+    const targetId = preferredId ?? activeIdRef.current;
+    if (targetId && res.sessions.some((s) => s.id === targetId)) {
+      await selectSession(targetId, false);
+    } else if (res.sessions.length > 0) {
+      await selectSession(res.sessions[0].id, true);
+    } else if (preferredId) {
+      setActiveId(null);
+      lastSyncedSessionRef.current = null;
+      setMessages([]);
+      onSessionChange?.(null);
+    }
   };
 
   const createSession = async (
@@ -62,20 +90,45 @@ export const RagChatView: React.FC<Props> = ({ shelves, sources, initialScope, o
       scope_type: scopeType,
       scope_id: scopeId || null,
     });
-    setSessions((prev) => [res.session, ...prev]);
+    setSessions((prev) => [res.session, ...prev.filter((s) => s.id !== res.session.id)]);
     setActiveId(res.session.id);
+    lastSyncedSessionRef.current = res.session.id;
     setMessages([]);
     setSessionsDrawerOpen(false);
+    onSessionChange?.(res.session.id);
     return res.session.id;
   };
 
   useEffect(() => {
     if (initialScope) {
-      createSession(initialScope.scope_type, initialScope.scope_id, initialScope.title).then(() => loadSessions());
-    } else {
-      loadSessions();
+      const scopeKey = `${initialScope.scope_type}:${initialScope.scope_id || ''}:${initialScope.title || ''}`;
+      if (handledScopeRef.current === scopeKey) return;
+      handledScopeRef.current = scopeKey;
+      createSession(initialScope.scope_type, initialScope.scope_id, initialScope.title).then((newId) => {
+        api.get<{ sessions: RagSession[] }>('/api/rag/sessions').then((res) => {
+          sessionsLoadedRef.current = true;
+          setSessions(res.sessions);
+          if (newId) setActiveId(newId);
+        });
+      });
+      return;
     }
-  }, [initialScope?.scope_id, initialScope?.scope_type]);
+
+    handledScopeRef.current = null;
+    if (sessionsLoadedRef.current) {
+      if (initialSessionId && initialSessionId === lastSyncedSessionRef.current) {
+        return;
+      }
+      if (initialSessionId && initialSessionId !== activeIdRef.current) {
+        selectSession(initialSessionId, false);
+        return;
+      }
+      if (!initialSessionId && lastSyncedSessionRef.current === null) {
+        return;
+      }
+    }
+    loadSessions(initialSessionId);
+  }, [initialScope?.scope_id, initialScope?.scope_type, initialSessionId]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -86,7 +139,9 @@ export const RagChatView: React.FC<Props> = ({ shelves, sources, initialScope, o
     setSessions((prev) => prev.filter((s) => s.id !== sid));
     if (activeId === sid) {
       setActiveId(null);
+      lastSyncedSessionRef.current = null;
       setMessages([]);
+      onSessionChange?.(null);
     }
   };
 
@@ -376,15 +431,16 @@ export const RagChatView: React.FC<Props> = ({ shelves, sources, initialScope, o
                             </div>
                             <div className="flex flex-wrap gap-1.5">
                               {m.citations.map((c) => (
-                                <button
+                                <a
                                   key={`${c.block_id}-${c.index}`}
-                                  onClick={() => onJumpToCitation(c.entry_id, c.block_id)}
+                                  href={routeToUrl({ view: 'reader', entryId: c.entry_id, blockId: c.block_id })}
+                                  onClick={(e) => handleClientLinkClick(e, () => onJumpToCitation(c.entry_id, c.block_id))}
                                   className="text-left px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)] hover:bg-[var(--accent-soft)] border border-[var(--border-subtle)] hover:border-[var(--accent-border)] text-xs transition-colors max-w-full"
                                 >
                                   <span className="font-semibold text-[var(--accent-text)]">[{c.index}]</span>{' '}
                                   <span className="text-[var(--ink-primary)] font-medium">{c.source_title}</span>
                                   <span className="text-[var(--ink-muted)]"> / {c.entry_title}</span>
-                                </button>
+                                </a>
                               ))}
                             </div>
                           </div>
