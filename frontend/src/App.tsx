@@ -28,6 +28,7 @@ import {
 import { api } from './api/client';
 import { AuthPage } from './components/AuthPage';
 import { BilingualReader } from './components/BilingualReader';
+import { OpenLibLogo } from './components/OpenLibLogo';
 import { RagChatView } from './components/RagChatView';
 import { SearchView } from './components/SearchView';
 import { SettingsView } from './components/SettingsView';
@@ -298,7 +299,7 @@ export function App() {
 
   const currentPageTitle = useMemo(() => {
     if (route.view === 'library') {
-      return route.shelfId ? shelves.find((s) => s.id === route.shelfId)?.name || '书架' : 'SmartLibrary';
+      return route.shelfId ? shelves.find((s) => s.id === route.shelfId)?.name || '书架' : 'OpenLib';
     }
     if (route.view === 'bookmarks') return '我的收藏';
     if (route.view === 'rag') return 'AI 知识问答';
@@ -306,16 +307,18 @@ export function App() {
     if (route.view === 'transfer') return '导入与导出';
     if (route.view === 'settings') return '设置';
     if (route.view === 'source') return sources.find((s) => s.id === route.sourceId)?.title || '书源详情';
-    return 'SmartLibrary';
+    return 'OpenLib';
   }, [route, shelves, sources]);
 
   if (!authChecked) {
     return (
-      <div className="min-h-dvh flex flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)] text-[var(--ink-muted)]">
-        <div className="w-11 h-11 rounded-2xl bg-[var(--accent)] text-white flex items-center justify-center shadow-md animate-pulse">
-          <BookOpen className="w-5 h-5" />
-        </div>
-        <span className="text-sm font-medium">正在初始化 SmartLibrary...</span>
+      <div className="min-h-dvh flex flex-col items-center justify-center gap-3.5 bg-[var(--bg-canvas)] text-[var(--ink-muted)]">
+        <OpenLibLogo
+          size={56}
+          animated
+          className="drop-shadow-[0_8px_22px_rgba(79,70,229,0.28)]"
+        />
+        <span className="text-sm font-medium tracking-tight">正在初始化 OpenLib...</span>
       </div>
     );
   }
@@ -332,11 +335,15 @@ export function App() {
           onClick={() => navigate({ view: 'library' })}
           className="flex items-center gap-2.5 text-left min-w-0 group"
         >
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shadow-sm shrink-0">
-            <BookOpen className="w-4 h-4" />
-          </div>
+          <OpenLibLogo
+            size={34}
+            className="drop-shadow-[0_2px_8px_rgba(79,70,229,0.24)] transition-transform duration-200 group-hover:scale-[1.04]"
+          />
           <div className="min-w-0">
-            <div className="text-[14px] font-semibold tracking-tight leading-tight truncate">SmartLibrary</div>
+            <div className="text-[15px] font-bold tracking-tight leading-tight flex items-baseline truncate">
+              <span className="text-[var(--ink-primary)]">Open</span>
+              <span className="ol-wordmark-accent">Lib</span>
+            </div>
             <div className="text-[11px] text-[var(--ink-muted)] truncate mt-0.5">
               {user.username} · {user.role === 'admin' ? '管理员' : '成员'}
             </div>
@@ -563,9 +570,24 @@ export function App() {
               >
                 <Menu className="w-5 h-5" />
               </button>
-              <div className="min-w-0">
-                <h1 className="text-[15px] font-semibold tracking-tight truncate">{currentPageTitle}</h1>
-              </div>
+              <button
+                onClick={() => navigate({ view: 'library' })}
+                className="flex items-center gap-2 min-w-0"
+              >
+                {route.view === 'library' && !route.shelfId && (
+                  <OpenLibLogo size={26} className="drop-shadow-[0_2px_6px_rgba(79,70,229,0.22)]" />
+                )}
+                <h1 className="text-[15px] font-semibold tracking-tight truncate">
+                  {route.view === 'library' && !route.shelfId ? (
+                    <>
+                      <span>Open</span>
+                      <span className="ol-wordmark-accent">Lib</span>
+                    </>
+                  ) : (
+                    currentPageTitle
+                  )}
+                </h1>
+              </button>
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
@@ -606,6 +628,14 @@ export function App() {
             >
               <PanelLeftOpen className="w-4 h-4" />
               <span>展开侧边栏</span>
+            </button>
+            <button
+              onClick={() => navigate({ view: 'library' })}
+              className="inline-flex items-center gap-1.5 px-1.5 py-1 rounded-lg sl-btn-ghost"
+              title="返回 OpenLib 首页"
+            >
+              <OpenLibLogo size={20} />
+              <span className="text-xs font-semibold tracking-tight text-[var(--ink-primary)]">OpenLib</span>
             </button>
             <span className="text-xs text-[var(--ink-faint)]">/</span>
             <span className="text-xs font-medium text-[var(--ink-secondary)] truncate">{currentPageTitle}</span>
@@ -694,12 +724,19 @@ export function App() {
                 {/* Source Cards Grid */}
                 {displayedSources.length === 0 ? (
                   <div className="sl-card rounded-3xl p-10 sm:p-14 text-center space-y-4">
-                    <div className="w-14 h-14 rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-text)] flex items-center justify-center mx-auto">
-                      <BookOpen className="w-7 h-7" />
+                    <div className="relative inline-flex items-center justify-center mx-auto">
+                      <div
+                        className="pointer-events-none absolute inset-0 scale-150 rounded-full blur-2xl opacity-25"
+                        style={{ background: 'radial-gradient(circle, var(--accent) 0%, transparent 70%)' }}
+                      />
+                      <OpenLibLogo
+                        size={64}
+                        className="relative drop-shadow-[0_8px_20px_rgba(79,70,229,0.28)]"
+                      />
                     </div>
                     <div className="space-y-1.5">
                       <div className="text-base font-semibold text-[var(--ink-primary)]">
-                        {sources.length === 0 ? '书库还是空的' : '没有符合筛选条件的书源'}
+                        {sources.length === 0 ? '欢迎来到 OpenLib' : '没有符合筛选条件的书源'}
                       </div>
                       <p className="text-sm text-[var(--ink-secondary)] max-w-md mx-auto leading-relaxed">
                         {sources.length === 0

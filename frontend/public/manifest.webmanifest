@@ -1,0 +1,17 @@
+{
+  "name": "OpenLib — 智能双语书库",
+  "short_name": "OpenLib",
+  "description": "多用户双语智能书库 · 现代沉浸式阅读与混合语义问答",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0E1015",
+  "theme_color": "#4338CA",
+  "icons": [
+    {
+      "src": "/openlib-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <clipPath id="fav-clip">
+      <rect width="64" height="64" rx="15" />
+    </clipPath>
+    <linearGradient id="fav-bg" x1="2" y1="2" x2="62" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B1028" />
+      <stop offset="52%" stop-color="#151C44" />
+      <stop offset="100%" stop-color="#0A0F24" />
+    </linearGradient>
+    <radialGradient id="fav-glow" cx="32" cy="21" r="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.38" />
+      <stop offset="50%" stop-color="#6366F1" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#0B1028" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="fav-page-l" x1="10" y1="25" x2="31" y2="49" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="52%" stop-color="#C7D2FE" />
+      <stop offset="100%" stop-color="#6366F1" />
+    </linearGradient>
+    <linearGradient id="fav-page-r" x1="54" y1="25" x2="33" y2="49" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F0FDFA" />
+      <stop offset="50%" stop-color="#67E8F9" />
+      <stop offset="100%" stop-color="#4F46E5" />
+    </linearGradient>
+    <linearGradient id="fav-cover" x1="8" y1="47" x2="56" y2="47" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1" />
+      <stop offset="100%" stop-color="#22D3EE" />
+    </linearGradient>
+    <linearGradient id="fav-rim" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E0E7FF" stop-opacity="0.65" />
+      <stop offset="50%" stop-color="#22D3EE" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.48" />
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#fav-clip)">
+    <rect width="64" height="64" fill="url(#fav-bg)" />
+    <rect width="64" height="64" fill="url(#fav-glow)" />
+
+    <g transform="translate(32, 31.5) scale(1.06) translate(-32, -32.5)">
+      <!-- Bold Open Orbital Arcs (High Contrast for 16px-32px) -->
+      <path d="M 21.4 25.4 A 10.8 10.8 0 0 1 27.2 13.1" stroke="#C7D2FE" stroke-width="2.9" stroke-linecap="round" />
+      <path d="M 36.8 13.1 A 10.8 10.8 0 0 1 42.6 25.4" stroke="#22D3EE" stroke-width="2.9" stroke-linecap="round" />
+
+      <!-- Central AI Knowledge Prism -->
+      <path
+        d="M 32 13.5 C 33.2 18.7, 34.6 20.2, 39.2 21.5 C 34.6 22.8, 33.2 24.3, 32 29.5 C 30.8 24.3, 29.4 22.8, 24.8 21.5 C 29.4 20.2, 30.8 18.7, 32 13.5 Z"
+        fill="#FFFFFF"
+      />
+
+      <!-- Hardcover Cradle -->
+      <path
+        d="M 9 45.6 C 16.8 45.6, 25.5 47.4, 31 51.6 C 31.6 52.1, 32.4 52.1, 33 51.6 C 38.5 47.4, 47.2 45.6, 55 45.6"
+        stroke="url(#fav-cover)"
+        stroke-width="3.5"
+        stroke-linecap="round"
+      />
+
+      <!-- Bold Open Book Leaves -->
+      <path
+        d="M 31 32.2 C 26.8 27.6, 19.6 25.8, 12.6 26.4 C 11.1 26.5, 9.8 27.8, 9.8 29.4 L 9.8 41.2 C 9.8 42.7, 11 43.8, 12.5 43.8 C 19.5 43.5, 26.4 45.1, 31 49.2 Z"
+        fill="url(#fav-page-l)"
+      />
+      <path
+        d="M 33 32.2 C 37.2 27.6, 44.4 25.8, 51.4 26.4 C 52.9 26.5, 54.2 27.8, 54.2 29.4 L 54.2 41.2 C 54.2 42.7, 53 43.8, 51.5 43.8 C 44.5 43.5, 37.6 45.1, 33 49.2 Z"
+        fill="url(#fav-page-r)"
+      />
+
+      <!-- Photonic Spine -->
+      <line x1="32" y1="29.5" x2="32" y2="50.5" stroke="#ECFEFF" stroke-width="1.5" stroke-linecap="round" />
+    </g>
+  </g>
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="14.25" stroke="url(#fav-rim)" stroke-width="1.5" />
+</svg>

@@ -11,6 +11,7 @@ import {
   usePreferences,
 } from '../hooks/usePreferences';
 import type { SettingsState, Tag, User } from '../types';
+import { OpenLibBrand } from './OpenLibLogo';
 
 interface Props {
   user: User;
@@ -521,6 +522,19 @@ export const SettingsView: React.FC<Props> = ({ user, tags, onTagsChanged }) => 
             </div>
           </section>
         )}
+
+        {/* About OpenLib */}
+        <section className="sl-card p-5 sm:p-6 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <OpenLibBrand
+            size="md"
+            subtitle="多用户双语智能书库 · 原生混合语义检索 · 离线归档"
+          />
+          <div className="flex items-center gap-2 text-xs text-[var(--ink-muted)] shrink-0">
+            <span className="px-2.5 py-1 rounded-full bg-[var(--bg-subtle)] text-[var(--ink-secondary)] font-medium">
+              v0.1.0
+            </span>
+          </div>
+        </section>
       </div>
     </div>
   );

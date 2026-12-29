@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BookOpen, History, MessageSquare, Plus, Send, Sparkles, Trash2, X } from 'lucide-react';
+import { BookOpen, History, MessageSquare, Plus, Send, Trash2, X } from 'lucide-react';
 import { api, consumeSSE } from '../api/client';
 import type { Citation, RagMessage, RagSession, Shelf, Source } from '../types';
 import { renderMarkdownRich } from '../utils/render';
+import { OpenLibLogo } from './OpenLibLogo';
 
 interface Props {
   shelves: Shelf[];
@@ -304,8 +305,15 @@ export const RagChatView: React.FC<Props> = ({ shelves, sources, initialScope, o
         <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 sm:py-7">
           {messages.length === 0 ? (
             <div className="max-w-xl mx-auto text-center py-8 sm:py-14 space-y-6">
-              <div className="w-14 h-14 rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-text)] flex items-center justify-center mx-auto">
-                <Sparkles className="w-7 h-7" />
+              <div className="relative inline-flex items-center justify-center mx-auto">
+                <div
+                  className="pointer-events-none absolute inset-0 scale-150 rounded-full blur-2xl opacity-25"
+                  style={{ background: 'radial-gradient(circle, #22d3ee 0%, var(--accent) 45%, transparent 72%)' }}
+                />
+                <OpenLibLogo
+                  size={58}
+                  className="relative drop-shadow-[0_8px_20px_rgba(79,70,229,0.26)]"
+                />
               </div>
               <div className="space-y-2">
                 <h3 className="text-lg font-semibold text-[var(--ink-primary)]">向你的双语书库提问</h3>

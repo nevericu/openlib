@@ -199,5 +199,5 @@ async def test_readthedocs_full_sync_and_spa_serving(client, monkeypatch: pytest
     # Verify built frontend SPA is served cleanly by FastAPI
     spa = client.get("/")
     assert spa.status_code == 200
-    assert "SmartLibrary" in spa.text
+    assert "OpenLib" in spa.text
 

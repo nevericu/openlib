@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { BookMarked, BookOpen, Lock, Moon, ShieldCheck, Sparkles, Sun, UserPlus } from 'lucide-react';
+import { BookMarked, Lock, Moon, ShieldCheck, Sparkles, Sun, UserPlus } from 'lucide-react';
 import { api } from '../api/client';
 import { usePreferences } from '../hooks/usePreferences';
 import type { User } from '../types';
+import { OpenLibBrand } from './OpenLibLogo';
 
 interface Props {
   onAuthed: (user: User) => void;
@@ -67,15 +68,10 @@ export const AuthPage: React.FC<Props> = ({ onAuthed }) => {
       <div className="relative z-10 w-full max-w-[420px] sl-card rounded-3xl p-6 sm:p-8 space-y-6 animate-slide-up">
         {/* Brand Header */}
         <div className="space-y-4">
-          <div className="flex items-center gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shadow-md shrink-0">
-              <BookOpen className="w-6 h-6" />
-            </div>
-            <div>
-              <h1 className="text-xl font-bold tracking-tight text-[var(--ink-primary)]">SmartLibrary</h1>
-              <p className="text-xs text-[var(--ink-muted)] mt-0.5">智能双语书库 · 现代沉浸式阅读与知识问答</p>
-            </div>
-          </div>
+          <OpenLibBrand
+            size="lg"
+            subtitle="智能双语书库 · 现代沉浸式阅读与知识问答"
+          />
 
           <div className="flex flex-wrap gap-1.5">
             {['双语对照阅读', '术语一致翻译', '混合语义检索', '离线归档'].map((feat) => (
