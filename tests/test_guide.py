@@ -1,6 +1,49 @@
 from __future__ import annotations
 
+import re
+import unicodedata
+
+from backend.config import settings
 from tests.conftest import register_and_headers
+
+
+def test_guide_and_readme_have_no_broken_commonmark_bold_delimiters():
+    """Ensure CJK punctuation adjacent to **...** never breaks CommonMark flanking rules."""
+
+    def is_ws(ch: str) -> bool:
+        return ch == "" or ch.isspace()
+
+    def is_punct(ch: str) -> bool:
+        if not ch:
+            return False
+        cat = unicodedata.category(ch)
+        return cat.startswith(("P", "S"))
+
+    md_files = [
+        settings.project_root / "README.md",
+        settings.project_root / "GLOSSARY.md",
+        *sorted((settings.docs_dir / "guide").glob("*.md")),
+    ]
+    failures: list[str] = []
+    for path in md_files:
+        in_code = False
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if line.strip().startswith("```"):
+                in_code = not in_code
+                continue
+            if in_code or "**" not in line:
+                continue
+            for m in re.finditer(r"\*\*(.+?)\*\*", line):
+                s, e = m.span()
+                inner = m.group(1)
+                before = line[s - 1] if s > 0 else ""
+                after = line[e] if e < len(line) else ""
+                first_ch, last_ch = inner[0], inner[-1]
+                left_ok = (not is_ws(first_ch)) and ((not is_punct(first_ch)) or is_ws(before) or is_punct(before))
+                right_ok = (not is_ws(last_ch)) and ((not is_punct(last_ch)) or is_ws(after) or is_punct(after))
+                if not left_ok or not right_ok:
+                    failures.append(f"{path.name}:{lineno}: {m.group(0)}")
+    assert not failures, f"Broken CommonMark bold spans found: {failures}"
 
 
 def test_guide_api_returns_chapters_and_serves_real_screenshots(client):
