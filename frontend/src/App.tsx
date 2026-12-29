@@ -10,6 +10,7 @@ import {
   FolderTree,
   Globe,
   HardDrive,
+  HelpCircle,
   LogOut,
   Menu,
   MessageSquare,
@@ -19,6 +20,7 @@ import {
   Plus,
   Search,
   Settings,
+  Sparkles,
   Star,
   Sun,
   Tag as TagIcon,
@@ -28,6 +30,7 @@ import {
 import { api } from './api/client';
 import { AuthPage } from './components/AuthPage';
 import { BilingualReader } from './components/BilingualReader';
+import { GuideView } from './components/GuideView';
 import { OpenLibLogo } from './components/OpenLibLogo';
 import { RagChatView } from './components/RagChatView';
 import { SearchView } from './components/SearchView';
@@ -85,6 +88,7 @@ export function App() {
   const [showSourceModal, setShowSourceModal] = useState(false);
   const [showJobsModal, setShowJobsModal] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [importingGuide, setImportingGuide] = useState(false);
   const [toast, setToast] = useState('');
 
   // Create shelf inline modal
@@ -101,7 +105,7 @@ export function App() {
     setMobileNavOpen(false);
     if (typeof window === 'undefined') return;
     const targetUrl = routeToUrl(next);
-    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     if (options?.replace) {
       if (targetUrl !== currentUrl) {
         window.history.replaceState(null, '', targetUrl);
@@ -212,6 +216,29 @@ export function App() {
     setShelfDialog(null);
     await refreshLibrary();
     flash('书架创建成功');
+  };
+
+  const handleQuickImportGuide = async () => {
+    if (importingGuide) return;
+    setImportingGuide(true);
+    try {
+      const res = await api.post<{ source: Source; entry_count: number; updated: boolean }>(
+        '/api/guide/import-sample',
+        { scope: 'personal' }
+      );
+      await refreshLibrary();
+      refreshJobs();
+      flash(
+        res.updated
+          ? `已同步更新示例书源《${res.source.title}》`
+          : `已导入《${res.source.title}》示例书源（共 ${res.entry_count} 章），可直接体验搜索、批注与 AI 问答`
+      );
+      navigate({ view: 'source', sourceId: res.source.id });
+    } catch (err: any) {
+      flash(`导入示例书源失败：${err?.message || '未知错误'}`);
+    } finally {
+      setImportingGuide(false);
+    }
   };
 
   const handleDeleteShelf = async (sh: Shelf) => {
@@ -349,6 +376,7 @@ export function App() {
     if (route.view === 'search') return '混合检索';
     if (route.view === 'transfer') return '导入与导出';
     if (route.view === 'settings') return '设置';
+    if (route.view === 'guide') return '使用指南';
     if (route.view === 'source') return sources.find((s) => s.id === route.sourceId)?.title || '书源详情';
     return 'OpenLib';
   }, [route, shelves, sources]);
@@ -390,6 +418,8 @@ export function App() {
       document.title = '导入与导出 — OpenLib';
     } else if (route.view === 'settings') {
       document.title = '设置 — OpenLib';
+    } else if (route.view === 'guide') {
+      document.title = '使用指南 — OpenLib';
     }
   }, [user, route, shelves, sources, readerMeta]);
 
@@ -495,6 +525,7 @@ export function App() {
               { id: 'rag', label: 'AI 知识问答', icon: MessageSquare, target: { view: 'rag' } as ActiveRoute },
               { id: 'search', label: '混合检索', icon: Search, target: { view: 'search', query: quickSearch || undefined } as ActiveRoute },
               { id: 'transfer', label: '导入与导出', icon: Archive, target: { view: 'transfer' } as ActiveRoute },
+              { id: 'guide', label: '使用指南', icon: HelpCircle, target: { view: 'guide' } as ActiveRoute },
             ]
           ).map((nav) => {
             const Icon = nav.icon;
@@ -843,13 +874,32 @@ export function App() {
                       </p>
                     </div>
                     {sources.length === 0 ? (
-                      <button
-                        onClick={() => setShowSourceModal(true)}
-                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl sl-btn-primary text-sm font-medium shadow-sm"
-                      >
-                        <Plus className="w-4 h-4" />
-                        <span>立即添加第一个书源</span>
-                      </button>
+                      <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                        <button
+                          onClick={() => setShowSourceModal(true)}
+                          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl sl-btn-primary text-sm font-medium shadow-sm"
+                        >
+                          <Plus className="w-4 h-4" />
+                          <span>立即添加第一个书源</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={importingGuide}
+                          onClick={handleQuickImportGuide}
+                          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl sl-btn-secondary text-sm font-medium disabled:opacity-50"
+                        >
+                          <Sparkles className="w-4 h-4 text-[var(--accent-text)]" />
+                          <span>{importingGuide ? '正在导入示例手册...' : '导入《使用指南》示例书源'}</span>
+                        </button>
+                        <a
+                          href={routeToUrl({ view: 'guide' })}
+                          onClick={(e) => handleClientLinkClick(e, () => navigate({ view: 'guide' }))}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl sl-btn-ghost text-sm font-medium"
+                        >
+                          <HelpCircle className="w-4 h-4" />
+                          <span>查看使用指南</span>
+                        </a>
+                      </div>
                     ) : (
                       <button
                         onClick={() => {
@@ -1099,7 +1149,28 @@ export function App() {
           )}
 
           {route.view === 'settings' && (
-            <SettingsView user={user} tags={tags} onTagsChanged={refreshLibrary} />
+            <SettingsView
+              user={user}
+              tags={tags}
+              onTagsChanged={refreshLibrary}
+              onOpenGuide={() => navigate({ view: 'guide', chapter: '05-settings-and-transfer' })}
+            />
+          )}
+
+          {route.view === 'guide' && (
+            <GuideView
+              user={user}
+              chapterSlug={route.chapter}
+              sectionHash={route.hash}
+              onSelectChapter={(chapter, hash) => navigate({ view: 'guide', chapter, hash })}
+              onOpenSource={(sourceId) => navigate({ view: 'source', sourceId })}
+              onOpenEntry={(entryId) => navigate({ view: 'reader', entryId })}
+              onSampleImported={() => {
+                refreshLibrary();
+                refreshJobs();
+              }}
+              onFlash={flash}
+            />
           )}
         </main>
 

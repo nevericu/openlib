@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.config import settings
 from backend.db.connection import init_db
-from backend.routers import auth, entries, reading, search_rag, settings as settings_router, shelves, sources, transfer
+from backend.routers import auth, entries, guide, reading, search_rag, settings as settings_router, shelves, sources, transfer
 from backend.services.scheduler import start_scheduler, stop_scheduler
 from backend.services.translator import translation_manager
 
@@ -43,6 +43,7 @@ app.include_router(entries.router)
 app.include_router(reading.router)
 app.include_router(search_rag.router)
 app.include_router(transfer.router)
+app.include_router(guide.router)
 
 
 @app.get("/api/health")

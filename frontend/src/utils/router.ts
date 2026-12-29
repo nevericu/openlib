@@ -16,7 +16,8 @@ export type ActiveRoute =
   | { view: 'search'; query?: string; tagId?: string; sourceId?: string }
   | { view: 'rag'; sessionId?: string | null; initialScope?: RagInitialScope | null }
   | { view: 'transfer' }
-  | { view: 'settings' };
+  | { view: 'settings' }
+  | { view: 'guide'; chapter?: string | null; hash?: string | null };
 
 function safeDecode(segment: string): string | null {
   try {
@@ -78,11 +79,15 @@ export function routeToUrl(route: ActiveRoute): string {
       return '/transfer';
     case 'settings':
       return '/settings';
+    case 'guide': {
+      const base = route.chapter ? `/guide/${encodeURIComponent(route.chapter)}` : '/guide';
+      return route.hash ? `${base}#${encodeURIComponent(route.hash)}` : base;
+    }
   }
 }
 
 export function parseRouteFromLocation(
-  loc: Pick<Location, 'pathname' | 'search'>
+  loc: Pick<Location, 'pathname' | 'search'> & { hash?: string }
 ): { route: ActiveRoute; recognized: boolean } {
   const normalizedPath = loc.pathname.replace(/\/+$/, '') || '/';
   const segments = normalizedPath === '/' ? [] : normalizedPath.slice(1).split('/');
@@ -150,6 +155,21 @@ export function parseRouteFromLocation(
 
   if (segments.length === 1 && segments[0] === 'settings') {
     return { route: { view: 'settings' }, recognized: true };
+  }
+
+  if (segments.length === 1 && segments[0] === 'guide') {
+    const rawHash = (loc.hash || '').replace(/^#/, '');
+    const hash = rawHash ? safeDecode(rawHash) : null;
+    return { route: { view: 'guide', hash }, recognized: true };
+  }
+
+  if (segments.length === 2 && segments[0] === 'guide') {
+    const chapter = safeDecode(segments[1]);
+    if (chapter) {
+      const rawHash = (loc.hash || '').replace(/^#/, '');
+      const hash = rawHash ? safeDecode(rawHash) : null;
+      return { route: { view: 'guide', chapter, hash }, recognized: true };
+    }
   }
 
   return { route: { view: 'library' }, recognized: false };

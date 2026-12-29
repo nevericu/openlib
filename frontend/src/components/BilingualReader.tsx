@@ -2508,7 +2508,7 @@ export const BilingualReader: React.FC<Props> = ({
                         /* 逐段 + 上下交错 */
                         <div className="space-y-2">
                           {renderBlockBody(block, 'original')}
-                          {!isNonText && block.needs_translation && (
+                          {!isNonText && Boolean(block.needs_translation) && (
                             <div className="pl-3 sm:pl-3.5 py-2 pr-2.5 rounded-r-xl border-l-2 border-[var(--translation-bar)] bg-[var(--translation-bg)]">
                               {isEditing ? (
                                 renderEditArea(block)
@@ -2538,7 +2538,7 @@ export const BilingualReader: React.FC<Props> = ({
                     ) : readerMode === 'original' ? (
                       <div className="space-y-2.5">
                         {renderBlockBody(block, 'original')}
-                        {peekedBlocks[block.id] && !isNonText && block.needs_translation && (
+                        {peekedBlocks[block.id] && !isNonText && Boolean(block.needs_translation) && (
                           <div className="pl-3.5 py-2.5 pr-3 rounded-r-xl border-l-2 border-[var(--translation-bar)] bg-[var(--translation-bg)] space-y-1.5 animate-fade-in">
                             <div className="flex items-center justify-between text-[11px] font-medium text-[var(--accent-text)]">
                               <span>对照译文</span>
@@ -2584,7 +2584,7 @@ export const BilingualReader: React.FC<Props> = ({
                     )}
 
                     {/* Desktop Floating Block Actions (perched above top-right border so it never covers text!) */}
-                    {!isNonText && block.needs_translation && !isEditing && (
+                    {!isNonText && Boolean(block.needs_translation) && !isEditing && (
                       <div
                         className={`hidden md:flex items-center gap-1 absolute -top-3.5 right-3 z-20 px-1.5 py-0.5 rounded-lg bg-[var(--bg-surface-elevated)] border border-[var(--border-default)] shadow-sm text-[11px] text-[var(--ink-secondary)] transition-opacity ${
                           isActive
@@ -2633,7 +2633,7 @@ export const BilingualReader: React.FC<Props> = ({
                     )}
 
                     {/* Mobile Tap-to-Reveal Block Actions (only mounts when tapped!) */}
-                    {!isNonText && block.needs_translation && !isEditing && isActive && (
+                    {!isNonText && Boolean(block.needs_translation) && !isEditing && isActive && (
                       <div className="md:hidden flex items-center justify-end gap-2 mt-2 text-[11px] text-[var(--ink-muted)] animate-fade-in">
                         {!isBilingual && (
                           <button

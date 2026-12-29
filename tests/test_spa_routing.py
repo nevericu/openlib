@@ -23,6 +23,8 @@ def test_spa_deep_links_serve_index_and_api_404_preserved(client):
         "/rag/session-789",
         "/transfer",
         "/settings",
+        "/guide",
+        "/guide/01-quickstart",
     ]:
         r = client.get(path)
         assert r.status_code == 200, f"{path} failed: {r.status_code}"

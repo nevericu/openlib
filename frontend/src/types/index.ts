@@ -303,3 +303,29 @@ export interface SettingsState {
   vec_available: boolean;
   embedding_dim: number | null;
 }
+
+export interface GuideHeading {
+  id: string;
+  text: string;
+  level: number;
+}
+
+export interface GuideChapter {
+  slug: string;
+  order: number;
+  title: string;
+  summary: string;
+  headings: GuideHeading[];
+  content_md: string;
+}
+
+export interface GuideResponse {
+  title: string;
+  subtitle: string;
+  chapters: GuideChapter[];
+}
+
+export interface GuideSampleStatus {
+  personal_source_id: string | null;
+  public_source_id: string | null;
+}

@@ -1,7 +1,7 @@
 import DOMPurify from 'dompurify';
 import katex from 'katex';
 import { marked } from 'marked';
-import type { Annotation, Citation, WebSource } from '../types';
+import type { Annotation, Citation, GuideHeading, WebSource } from '../types';
 
 marked.setOptions({
   breaks: true,
@@ -121,6 +121,68 @@ export function renderMarkdownRich(md: string, annotations: Annotation[] = []): 
   });
 
   return applyHighlightsToHtml(html, annotations);
+}
+
+export function renderGuideMarkdown(md: string, headings: GuideHeading[] = []): string {
+  if (!md) return '';
+
+  let html = marked.parse(md, { async: false }) as string;
+
+  // Assign deterministic heading IDs matching backend TOC headings
+  let headingIdx = 0;
+  html = html.replace(/<h([23])>([\s\S]*?)<\/h\1>/gi, (_, lvl, inner) => {
+    const matched = headings[headingIdx];
+    headingIdx += 1;
+    const idAttr = matched?.id ? ` id="${escapeHtml(matched.id)}"` : '';
+    return `<h${lvl}${idAttr}>${inner}</h${lvl}>`;
+  });
+
+  // Convert standalone screenshot paragraphs into styled figure blocks with proper fetchpriority / lazy loading
+  let imgIdx = 0;
+  html = html.replace(/<p>\s*<img\s+([^>]+?)\s*\/?>\s*<\/p>/gi, (_, attrs: string) => {
+    const srcMatch = attrs.match(/src="([^"]+)"/i);
+    const altMatch = attrs.match(/alt="([^"]*)"/i);
+    if (!srcMatch) return `<p><img ${attrs}></p>`;
+    const src = srcMatch[1];
+    const alt = altMatch ? altMatch[1] : '';
+    const isFirst = imgIdx === 0;
+    imgIdx += 1;
+    const loadingAttrs = isFirst
+      ? 'fetchpriority="high" decoding="async"'
+      : 'loading="lazy" decoding="async"';
+    const caption = alt ? `<figcaption>${alt}</figcaption>` : '';
+    return `<figure class="guide-figure"><img src="${src}" alt="${alt}" ${loadingAttrs} data-guide-zoom="1" />${caption}</figure>`;
+  });
+
+  // Tag internal /guide/... links for SPA client navigation
+  html = html.replace(
+    /<a\s+href="(\/guide\/([a-zA-Z0-9_-]+)(?:#([^"]+))?)"/gi,
+    (_, href: string, chapter: string, hash: string | undefined) => {
+      const hashAttr = hash ? ` data-guide-hash="${escapeHtml(hash)}"` : '';
+      return `<a href="${href}" data-guide-chapter="${escapeHtml(chapter)}"${hashAttr}`;
+    }
+  );
+
+  // Open external http(s) links safely in a new tab
+  html = html.replace(
+    /<a\s+href="(https?:\/\/[^"]+)"/gi,
+    '<a href="$1" target="_blank" rel="noopener noreferrer"'
+  );
+
+  return DOMPurify.sanitize(html, {
+    ADD_ATTR: [
+      'id',
+      'data-guide-chapter',
+      'data-guide-hash',
+      'data-guide-zoom',
+      'loading',
+      'fetchpriority',
+      'decoding',
+      'target',
+      'rel',
+    ],
+    ADD_TAGS: ['figure', 'figcaption'],
+  });
 }
 
 export function formatAiResultAsNoteMd(params: {

@@ -11,6 +11,7 @@ class Settings:
         self.data_dir: Path = Path(os.environ.get("SMARTLIBRARY_DATA_DIR", self.project_root / "data")).resolve()
         self.db_path: Path = Path(os.environ.get("SMARTLIBRARY_DB_PATH", self.data_dir / "smartlibrary.db")).resolve()
         self.blobs_dir: Path = Path(os.environ.get("SMARTLIBRARY_BLOBS_DIR", self.data_dir / "blobs")).resolve()
+        self.docs_dir: Path = Path(os.environ.get("SMARTLIBRARY_DOCS_DIR", self.project_root / "docs")).resolve()
         self.frontend_dist_dir: Path = self.project_root / "frontend" / "dist"
         self.jwt_secret: str = os.environ.get("SMARTLIBRARY_JWT_SECRET") or self._load_or_create_secret()
         self.jwt_algorithm: str = "HS256"

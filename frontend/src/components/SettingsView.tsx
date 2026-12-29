@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Cpu, Globe, KeyRound, Palette, Plus, Shield, Tag as TagIcon, Trash2, Users } from 'lucide-react';
+import { Check, Cpu, Globe, HelpCircle, KeyRound, Palette, Plus, Shield, Tag as TagIcon, Trash2, Users } from 'lucide-react';
 import { api } from '../api/client';
 import {
   FONT_SIZE_MAP,
@@ -17,6 +17,7 @@ interface Props {
   user: User;
   tags: Tag[];
   onTagsChanged: () => void;
+  onOpenGuide?: () => void;
 }
 
 type RoleKey = 'translation' | 'chat' | 'embedding';
@@ -68,7 +69,7 @@ const ROLE_LABELS: Record<RoleKey, { title: string; hint: string }> = {
 
 const TAG_SWATCHES = ['#4338ca', '#0f766e', '#b45309', '#be123c', '#7e22ce', '#2563eb'];
 
-export const SettingsView: React.FC<Props> = ({ user, tags, onTagsChanged }) => {
+export const SettingsView: React.FC<Props> = ({ user, tags, onTagsChanged, onOpenGuide }) => {
   const { prefs, updatePrefs } = usePreferences();
 
   const [state, setState] = useState<SettingsState | null>(null);
@@ -287,7 +288,19 @@ export const SettingsView: React.FC<Props> = ({ user, tags, onTagsChanged }) => 
         {/* Header & System Capabilities */}
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
           <div className="space-y-1">
-            <h1 className="text-2xl font-bold tracking-tight text-[var(--ink-primary)]">系统与个人设置</h1>
+            <div className="flex items-center gap-3 flex-wrap">
+              <h1 className="text-2xl font-bold tracking-tight text-[var(--ink-primary)]">系统与个人设置</h1>
+              {onOpenGuide && (
+                <button
+                  type="button"
+                  onClick={onOpenGuide}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent-text)] hover:underline"
+                >
+                  <HelpCircle className="w-3.5 h-3.5" />
+                  <span>查看配置指南</span>
+                </button>
+              )}
+            </div>
             <p className="text-sm text-[var(--ink-secondary)]">自定义阅读排版、模型接入、标签体系与多用户权限。</p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
